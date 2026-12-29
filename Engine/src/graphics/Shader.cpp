@@ -1,7 +1,7 @@
 #include <atlas/graphics/Shader.hpp>
 
 #include <glad/glad.h>
-#include <GLFW/glfw3.h>
+#include <algorithm>
 #include <stdexcept>
 #include <fstream>
 #include <filesystem>
@@ -9,6 +9,7 @@
 #include <string>
 namespace atlas
 {
+    namespace {
     std::string readShaderFile(const std::string& path)
     {
         std::ifstream file(path);
@@ -34,6 +35,39 @@ namespace atlas
         return buffer.str();
     }
 
+    // Driver logs include all errors in the expanded shader and can easily
+    // exceed a fixed buffer. GL_INFO_LOG_LENGTH includes the trailing NUL.
+    std::string driverLog(GLuint object, bool program) {
+        GLint size=0;
+        (program?glGetProgramiv:glGetShaderiv)(object,GL_INFO_LOG_LENGTH,&size);
+        if(size<=1) return "Driver returned no diagnostic.";
+        std::string result(size,'\0');
+        GLsizei written=0;
+        (program?glGetProgramInfoLog:glGetShaderInfoLog)(object,size,&written,result.data());
+        result.resize(std::clamp(written,0,size));
+        return result;
+    }
+
+    struct Stage {
+        GLuint id;
+        explicit Stage(GLenum type):id(glCreateShader(type)) {
+            if(!id) throw std::runtime_error("Cannot allocate shader stage");
+        }
+        Stage(const Stage&)=delete;
+        Stage& operator=(const Stage&)=delete;
+        ~Stage() { glDeleteShader(id); }
+
+        void compile(const std::string& source,const std::string& label) const {
+            auto* code=source.c_str();
+            glShaderSource(id,1,&code,nullptr);
+            glCompileShader(id);
+            GLint ok=0;
+            glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
+            if(!ok) throw std::runtime_error("Shader compilation failed in "+label+"\n"+driverLog(id,false));
+        }
+    };
+    }
+
     Shader::Shader(
         const std::string& vertexPath,
         const std::string& fragmentPath,
@@ -50,129 +84,27 @@ namespace atlas
             fragmentSource.insert(line+1,"#define "+variant+" 1\n");
         }
 
-        GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+        const auto label=fragmentPath+(variant.empty()?"":" ["+variant+"]");
+        Stage vertex(GL_VERTEX_SHADER);
+        vertex.compile(vertexSource,vertexPath);
+        Stage fragment(GL_FRAGMENT_SHADER);
+        fragment.compile(fragmentSource,label);
 
-        const char* vertexCode = vertexSource.c_str();
-
-        glShaderSource(
-            vertexShader, 
-            1,
-            &vertexCode,
-            nullptr
-        );
-
-        glCompileShader(vertexShader);
-
-        GLint success;
-        glGetShaderiv(
-            vertexShader,
-            GL_COMPILE_STATUS,
-            &success
-        );
-
-        if (!success)
-        {
-            char infoLog[512];
-
-            glGetShaderInfoLog(
-                vertexShader,
-                512,
-                nullptr,
-                infoLog
-            );
-
-            glDeleteShader(vertexShader);
-
-            throw std::runtime_error(
-                std::string("Vertex shader compilation failed:\n") +
-                infoLog
-            );
-        }
-
-        // -------------------------
-        // Fragment Shader
-        // -------------------------
-
-        GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
-
-        const char* fragmentCode = fragmentSource.c_str();
-
-        glShaderSource(
-            fragmentShader,
-            1,
-            &fragmentCode,
-            nullptr
-        );
-
-        glCompileShader(fragmentShader);
-
-        glGetShaderiv(
-            fragmentShader,
-            GL_COMPILE_STATUS,
-            &success
-        );
-
-        if (!success)
-        {
-            char infoLog[512];
-
-            glGetShaderInfoLog(
-                fragmentShader,
-                512,
-                nullptr,
-                infoLog
-            );
-
-            glDeleteShader(vertexShader);
-            glDeleteShader(fragmentShader);
-
-            throw std::runtime_error(
-                std::string("Fragment shader compilation failed:\n") +
-                infoLog
-            );
-        }
-
-        // -------------------------
-        // Shader Program
-        // -------------------------
-
-        m_program = glCreateProgram();
-
-        glAttachShader(m_program, vertexShader);
-        glAttachShader(m_program, fragmentShader);
-
+        m_program=glCreateProgram();
+        if(!m_program) throw std::runtime_error("Cannot allocate program for "+label);
+        glAttachShader(m_program,vertex.id);
+        glAttachShader(m_program,fragment.id);
         glLinkProgram(m_program);
-
-        glGetProgramiv(
-            m_program,
-            GL_LINK_STATUS,
-            &success
-        );
-
-        if (!success)
-        {
-            char infoLog[512];
-
-            glGetProgramInfoLog(
-                m_program,
-                512,
-                nullptr,
-                infoLog
-            );
-
-            glDeleteShader(vertexShader);
-            glDeleteShader(fragmentShader);
-            glDeleteProgram(m_program);
-
-            throw std::runtime_error(
-                std::string("Shader program linking failed:\n") +
-                infoLog
-            );
+        GLint ok=0;
+        glGetProgramiv(m_program,GL_LINK_STATUS,&ok);
+        if(!ok) {
+            try {
+                throw std::runtime_error("Shader link failed for "+vertexPath+" and "+label+"\n"+driverLog(m_program,true));
+            } catch(...) {
+                glDeleteProgram(m_program);
+                throw;
+            }
         }
-
-        // После linking отдельные shaders больше не нужны
-        glDeleteShader(vertexShader);
-        glDeleteShader(fragmentShader);
     }
 
     Shader::~Shader()
