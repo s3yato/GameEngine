@@ -5,6 +5,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -23,6 +24,9 @@ template<class Data,class Resident> class WorldStream {
     std::function<Resident(Cell,Data&&)> upload;
     std::map<Cell,Resident> loaded;
     Cell pending{};
+    // Only valid after a complete scan with no outstanding builds.
+    // Neighbour priority may change inside a tile while the grid is filling.
+    std::optional<Cell> settled;
     std::future<Data> job;
 public:
     WorldStream(float size,int range,decltype(build) loader,decltype(upload) commit)
@@ -33,6 +37,9 @@ public:
     size_t arrivals=0,evictions=0;
     void update(float x,float z,bool warm=false) {
         Cell center{int(std::floor(x/span)),int(std::floor(z/span))};
+        if(settled==center) return;
+        // Invalidate before any eviction or callback, including throwing ones.
+        settled.reset();
         auto distance=[&](Cell c){return std::max(std::abs(c.x-center.x),std::abs(c.z-center.z));};
         evictions+=std::erase_if(loaded,[&](auto& entry){return distance(entry.first)>radius+1;});
         auto commit=[&](Cell c,Data data) {
@@ -60,6 +67,7 @@ public:
             if(best<0 || d<best) { best=d; pending=c; }
         }
         if(best>=0) job=std::async(std::launch::async,build,pending);
+        else settled=center;
     }
 };
 }
