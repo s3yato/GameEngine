@@ -1,5 +1,5 @@
 #include <atlas/render/Render.hpp>
-#include <atlas/math/Transform.hpp>
+#include <atlas/Math/Transform.hpp>
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>

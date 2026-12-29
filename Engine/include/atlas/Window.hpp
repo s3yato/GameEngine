@@ -9,7 +9,7 @@ namespace atlas
     class Window
     {
     public:
-        Window();
+        Window(int width = 1920, int height = 1080, bool visible = true);
         ~Window();
 
         bool shouldClose();

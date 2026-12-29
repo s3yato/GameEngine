@@ -1,4 +1,4 @@
-#include <atlas/math/Matrix4.hpp>
+#include <atlas/Math/Matrix4.hpp>
 #include <numbers>
 
 namespace atlas

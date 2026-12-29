@@ -2,7 +2,7 @@
 #include <stdexcept>
 #include <utility>
 
-atlas::Window::Window()
+atlas::Window::Window(int width, int height, bool visible)
 {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -12,8 +12,9 @@ atlas::Window::Window()
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
 
+    glfwWindowHint(GLFW_VISIBLE, visible);
     m_window = glfwCreateWindow(
-        1920, 1080, "Engine", nullptr, nullptr
+        width, height, "Engine", nullptr, nullptr
     );
 
     if (!m_window)

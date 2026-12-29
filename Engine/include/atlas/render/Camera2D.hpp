@@ -1,7 +1,7 @@
 #pragma once
 
-#include <atlas/math/Matrix4.hpp>	
-#include <atlas/math/Vec2.hpp>
+#include <atlas/Math/Matrix4.hpp>
+#include <atlas/Math/Vec2.hpp>
 
 namespace atlas
 {

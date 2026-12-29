@@ -7,3 +7,10 @@ build/
 Debug/
 Release/
 x64/
+# Python asset generators
+__pycache__/
+.DS_Store
+/build-*/
+/libraries/glfw/
+/Assets/Player/mpfb.glb
+/*.ppm

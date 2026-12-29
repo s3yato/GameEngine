@@ -3,7 +3,7 @@
 #include <atlas/graphics/Shader.hpp>
 #include <atlas/render/Mesh.hpp>
 #include <atlas/render/Material.hpp>
-#include <atlas/math/Matrix4.hpp>
+#include <atlas/Math/Matrix4.hpp>
 
 #include <memory>
 

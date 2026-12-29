@@ -1,5 +1,5 @@
 
-#include <atlas/input/Input.hpp>
+#include <atlas/input/input.hpp>
 #include <atlas/Window.hpp>
 
 namespace atlas

@@ -4,6 +4,7 @@
 #include <GLFW/glfw3.h>
 #include <stdexcept>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 #include <string>
 namespace atlas
@@ -19,18 +20,35 @@ namespace atlas
         }
 
         std::stringstream buffer;
-        buffer << file.rdbuf();
+        // One level of local includes so shadow and colour passes share deformation code.
+        for (std::string line; std::getline(file, line);) {
+            if (line.starts_with("#include \"") && line.ends_with('"')) {
+                auto name = line.substr(10, line.size() - 11);
+                auto source = std::filesystem::path(path).parent_path() / name;
+                std::ifstream include(source);
+                if (!include) throw std::runtime_error("Missing shader include: " + source.string());
+                buffer << include.rdbuf() << '\n';
+            } else buffer << line << '\n';
+        }
 
         return buffer.str();
     }
 
     Shader::Shader(
         const std::string& vertexPath,
-        const std::string& fragmentPath
+        const std::string& fragmentPath,
+        const std::string& variant
     )
     {
         const std::string vertexSource = readShaderFile(vertexPath);
-        const std::string fragmentSource = readShaderFile(fragmentPath);
+        std::string fragmentSource = readShaderFile(fragmentPath);
+        if(!variant.empty()) {
+            auto line=fragmentSource.find('\n');
+            if(!fragmentSource.starts_with("#version ") || line==std::string::npos ||
+               variant.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")!=std::string::npos)
+                throw std::invalid_argument("Invalid fragment shader variant or missing #version");
+            fragmentSource.insert(line+1,"#define "+variant+" 1\n");
+        }
 
         GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
 
@@ -162,6 +180,13 @@ namespace atlas
         glDeleteProgram(m_program);
     }
 
+    GLint Shader::location(const char* name) const {
+        // Uniform locations are stable for the lifetime of a linked program.
+        auto found=locations.find(name);
+        if(found!=locations.end()) return found->second;
+        return locations.emplace(name,glGetUniformLocation(m_program,name)).first->second;
+    }
+
     void Shader::use()
     {
         glUseProgram(m_program);
@@ -169,15 +194,15 @@ namespace atlas
 
     void Shader::changeColor(float r, float g, float b, float a)
     {  
-        int vertexColorLocation = glGetUniformLocation(m_program, "ourColor");
+        int vertexColorLocation = location("ourColor");
         glUniform4f(vertexColorLocation, r, g, b, a);
 
     }
 
     void Shader::setMat4(const std::string& name, const Matrix4& matrix)
     {
-        GLint location = glGetUniformLocation(m_program, name.c_str());
-		glUniformMatrix4fv(location, 1,
+        GLint slot = location(name.c_str());
+		glUniformMatrix4fv(slot, 1,
 			GL_FALSE,
 			matrix.data()
 		);

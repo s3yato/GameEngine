@@ -1,4 +1,4 @@
-#include <atlas/math/Transform.hpp>
+#include <atlas/Math/Transform.hpp>
 
 namespace atlas {
     Vec2& Transform::position() {

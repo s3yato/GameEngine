@@ -8,8 +8,8 @@
 
 namespace atlas
 {
-    Application::Application(IGame& game)
-        : m_input(m_window),
+    Application::Application(IGame& game, int width, int height, bool visible)
+        : m_window(width, height, visible), m_input(m_window),
         m_game(game)
     {
         if (!gladLoadGLLoader(

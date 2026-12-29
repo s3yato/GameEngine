@@ -1,8 +1,8 @@
 
 #include "Game.hpp"
 
-#include <atlas/input/Input.hpp>
-#include <atlas/math/Vec2.hpp>
+#include <atlas/input/input.hpp>
+#include <atlas/Math/Vec2.hpp>
 
 #include <GLFW/glfw3.h>
 
