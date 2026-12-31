@@ -1075,6 +1075,7 @@ struct CityDistrict::Impl {
         }
     };
     struct Resident {
+        std::vector<PathTriangle> paths;
         std::array<std::unique_ptr<Mesh3D>,Count> mesh;
         std::array<Block,Count> bounds{};
         std::vector<Block> blocks;
@@ -1093,6 +1094,19 @@ struct CityDistrict::Impl {
                 float pad=i==Frond?.31f:i==Leaf?.18f:i==Crown?.06f:.01f;
                 bounds[i]={(hi+lo)*.5f,(hi-lo)*.5f+Vec3{pad,pad,pad}};
                 mesh[i]=std::make_unique<Mesh3D>(b.vertices,b.indices);
+#ifndef _WIN32
+                // Retain static opaque geometry. Omit alpha cards and
+                // sub-decimetre trim, but preserve small emissive signs.
+                if(i==Frond || i==Leaf || i==Crown) continue;
+                for(size_t j=0;j+2<b.indices.size();j+=3) {
+                    Vec3 a=b.vertices[b.indices[j]].position;
+                    Vec3 u=b.vertices[b.indices[j+1]].position;
+                    Vec3 v=b.vertices[b.indices[j+2]].position;
+                    Vec3 area=(u-a).cross(v-a);
+                    float limit=(i==Amber || i==Blue || i==Red || i==WhiteLED)?.0001f:.16f;
+                    if(area.dot(area)>limit) paths.push_back({a,u,v,i});
+                }
+#endif
             }
         }
     };
@@ -1102,6 +1116,28 @@ struct CityDistrict::Impl {
     WorldStream<Data,Resident> stream{48,3,[](Cell key){return Data(key);},
         [](Cell,Data&& data){return Resident(std::move(data));}};
     std::array<Material3D,Count> mat{};
+    PathScene paths;
+    int pathX=-99999,pathZ=-99999;
+    size_t arrivals=0,evictions=0;
+    void updatePaths(Scene3D& s,Vec3 p) {
+        s.paths=&paths;
+        int x=int(floorf(p.x/24)),z=int(floorf(p.z/24));
+        if(pathX==x && pathZ==z && arrivals==stream.arrivals && evictions==stream.evictions) return;
+        pathX=x; pathZ=z; arrivals=stream.arrivals; evictions=stream.evictions;
+        paths.triangles.clear();
+        paths.materials.assign(mat.begin(),mat.end());
+        // Textured materials use the mean diffuse reflectance for secondary hits.
+        paths.materials[Road].color={.085f,.094f,.11f};
+        paths.materials[Walk].color={.32f,.31f,.29f};
+        paths.materials[Trim].color={.55f,.52f,.47f};
+        paths.materials[Stucco].color={.53f,.45f,.37f};
+        paths.materials[Coral].color={.46f,.23f,.16f};
+        for(auto& [key,cell]:stream.cells()) {
+            if(fabsf(key.x*48+24-(x*24+12))>84 || fabsf(key.z*48+24-(z*24+12))>84) continue;
+            paths.triangles.insert(paths.triangles.end(),cell.paths.begin(),cell.paths.end());
+        }
+        ++paths.revision;
+    }
     struct Vehicle { Vec3 pos; float speed,dir; bool initialized=false; float roll=0; };
     std::array<Vehicle,6> traffic{};
     std::array<std::unique_ptr<Resident>,3> fleet,distantFleet;
@@ -1218,6 +1254,9 @@ struct CityDistrict::Impl {
     void submit(Scene3D& s,Vec3 p,float dt) {
         if(s.citySkyline && !s.skyPanorama) s.skyPanorama=&panorama;
         stream.update(p.x,p.z);
+#ifndef _WIN32
+        updatePaths(s,p);
+#endif
 #ifdef ATLAS_HAS_ASSIMP
         promenade.submit(s,p,dt);
 #endif

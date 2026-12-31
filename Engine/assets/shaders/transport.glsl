@@ -35,19 +35,34 @@ vec3 diffuseTransport(vec3 center) {
         float cosine=max(0.,dot(n,delta)/r-.13);
         float weight=cosine*(1.-smoothstep(.1,1.,r/radius));
         sum+=weight;
-        // One diffuse bounce from visible HDR surfaces. A midpoint depth
-        // test limits light leaks through silhouettes and intervening walls.
+        // Test a segment in screen space. Eye depth is reciprocal-linear
+        // along its projection, especially important near silhouettes.
         if(indirectLight && weight>0. && all(lessThan(abs(st-.5),vec2(.5)))) {
-            float mid=textureLod(source,(uv+st)*.5,0.).a;
-            float transmission=smoothstep(-.13*radius,0.,mid-.5*(z+incoming.a));
-            bounce+=min(incoming.rgb,vec3(2.))*weight*transmission;
+            float transmission=1.;
+            for(int j=1;j<=3;j++) {
+                float t=.25*float(j);
+                float segment=z*incoming.a/max(.0001,mix(incoming.a,z,t));
+                float obstacle=textureLod(source,mix(uv,st,t),0.).a;
+                transmission=min(transmission,1.-smoothstep(.012,.026+.08*r,segment-obstacle));
+            }
+            // Reject back-facing senders. Use one-sided differences toward
+            // the receiver and discard derivatives that cross depth edges.
+            vec2 stepUV=sign(uv-st)*d;
+            vec3 dx=positionAt(st+vec2(stepUV.x,0),inv)-(p+delta);
+            vec3 dy=positionAt(st+vec2(0,stepUV.y),inv)-(p+delta);
+            vec3 sender=cross(dx,dy)*sign(stepUV.x*stepUV.y);
+            float facing=clamp(-dot(sender,delta)/(r*max(length(sender),1e-10)),0.,1.);
+            float reliable=1.-smoothstep(.06,.18,max(abs(dx.z),abs(dy.z)));
+            float geometry=mix(.5,facing,reliable);
+            bounce+=min(incoming.rgb,vec3(3.))*weight*transmission*geometry;
         }
     }
     float fade=1.-smoothstep(14.,26.,z);
     float ao=lens.y>0.?0.:min(.46,sum*.097);
     // Approximate receiver reflectance from the forward pass.
     vec3 tint=clamp(sqrt(max(center,vec3(0.)))*1.8,.12,1.);
-    return center*(1.-fade*ao)+bounce*tint*fade*(lens.y>0.?.044:.16);
+    float gain=(lens.y>0.?.044:.16)/max(1.,sum*.16);
+    return center*(1.-fade*ao)+bounce*tint*fade*gain;
 }
 
 uniform vec3 plane; // level, blend weight, restrict to shallow water
@@ -77,7 +92,7 @@ vec3 mirrorSample(sampler2D image,vec4 rect,vec2 st,inout float weight) {
 // that cross a boot, leave the water or miss the visible depth layer.
 vec3 throughWater(vec3 bed,vec3 point,vec3 incoming,vec3 normal,float depth) {
     vec3 bent=refract(incoming,normal,1./1.333);
-    float path=min(.22,depth/max(.3,-bent.y));
+    float path=min(.55,depth/max(.15,-bent.y));
     vec4 projected=vp*vec4(point+bent*path,1.);
     vec2 st=.5+.5*projected.xy/max(.001,projected.w);
     vec4 hit=textureLod(source,st,0.);
@@ -101,7 +116,7 @@ vec3 reflectGround(vec3 c) {
     float floorZ=textureLod(source,uv,0.).a;
     float surfaceZ=sheet?-layer.g:floorZ;
     vec3 origin=eye+ray*surfaceZ+n*.035;
-    float fresnel=.12+.74*pow(1.-clamp(dot(-normalize(ray),n),0.,1.),4.);
+    float fresnel=interfacePower(dot(-normalize(ray),n),1.333);
     // A mirrored camera includes objects beyond the main viewport. Use
     // the true projection of horizontal pavement, with small deviations
     // for the wave normal. Raised surfaces retain their own depth trace.
@@ -111,8 +126,6 @@ vec3 reflectGround(vec3 c) {
         float coverage=smoothstep(.0002,.005,depth)*smoothstep(.02,.31,layer.a);
         c=mix(c,throughWater(c,surfacePoint,normalize(ray),n,depth),coverage);
         layer.a=coverage;
-        float grazing=1.-clamp(dot(-normalize(ray),n),0.,1.);
-        fresnel=.0204+.9796*pow(grazing,5.);
     }
     float first=mirrorWeight(surfacePoint,sheet,plane,region);
     float second=mirrorWeight(surfacePoint,sheet,secondPlane,secondRegion);
@@ -160,7 +173,8 @@ vec3 reflectGround(vec3 c) {
                     hi=mid; st=hit; tap=sampleHit; q=projected;
                 } else lo=mid;
             }
-            float confidence=1.-smoothstep(.055,.21+.06*t,q.w-tap.a);
+            edge=max(abs(st.x-.5),abs(st.y-.5));
+            float confidence=1.-smoothstep(.035,.12+.015*hi,q.w-tap.a);
             reflection=mix(reflection,tap.rgb,confidence*(1.-smoothstep(.41,.5,edge)));
             break;
         }

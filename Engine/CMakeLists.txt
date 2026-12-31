@@ -53,9 +53,9 @@ target_compile_features(TinyEngine PUBLIC cxx_std_20)
 
 target_compile_definitions(TinyEngine
     PUBLIC GLFW_INCLUDE_NONE
-    PRIVATE ATLAS_WALKER_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/assets/people/Walker.glb"
-    PRIVATE ATLAS_URBAN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/urban"
-    PRIVATE ATLAS_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders"
+    PRIVATE ATLAS_WALKER_MODEL="assets/people/Walker.glb"
+    PRIVATE ATLAS_URBAN_DIR="assets/urban"
+    PRIVATE ATLAS_SHADER_DIR="assets/shaders"
 )
 
 target_include_directories(TinyEngine
@@ -75,4 +75,19 @@ if(TARGET assimp::assimp)
     target_sources(TinyEngine PRIVATE src/render/Model3D.cpp src/render/Rig.cpp)
     target_link_libraries(TinyEngine PRIVATE assimp::assimp)
     target_compile_definitions(TinyEngine PUBLIC ATLAS_HAS_ASSIMP)
+endif()
+if(WIN32)
+    target_sources(TinyEngine PRIVATE src/render/DxrCity.cpp)
+    target_link_libraries(TinyEngine PRIVATE d3d12 dxgi)
+    find_program(ATLAS_DXC dxc HINTS
+        "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+        "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" REQUIRED)
+    set(dxr_src "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/CityDXR.hlsl")
+    foreach(entry trace traceGI filter resolve probes)
+        set(binary "${CMAKE_CURRENT_BINARY_DIR}/${entry}.dxil")
+        add_custom_command(OUTPUT "${binary}"
+            COMMAND "${ATLAS_DXC}" -T cs_6_5 -E ${entry} -O3 -Fo "${binary}" "${dxr_src}"
+            DEPENDS "${dxr_src}" VERBATIM)
+        target_sources(TinyEngine PRIVATE "${binary}")
+    endforeach()
 endif()

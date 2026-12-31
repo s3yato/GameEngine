@@ -8,6 +8,10 @@
 #include <array>
 #include <string>
 #include <unordered_map>
+#include "PathTree.hpp"
+#ifdef _WIN32
+#include "DxrCity.hpp"
+#endif
 
 namespace atlas {
 namespace {
@@ -222,6 +226,13 @@ struct Renderer3D::Impl {
     Shader volume{ATLAS_SHADER_DIR "/screen.vert",ATLAS_SHADER_DIR "/atmosphere.frag"};
     Shader airFilter{ATLAS_SHADER_DIR "/screen.vert",ATLAS_SHADER_DIR "/air_filter.frag"};
     Shader transport{ATLAS_SHADER_DIR "/screen.vert",ATLAS_SHADER_DIR "/transport.frag"};
+    Shader pathShader{ATLAS_SHADER_DIR "/screen.vert",ATLAS_SHADER_DIR "/paths.frag"};
+    PathTree pathTree;
+#ifdef _WIN32
+    std::shared_ptr<DxrCity> dxr;
+#endif
+    Target pathLight;
+    unsigned sampleIndex=0;
     Shader temporal{ATLAS_SHADER_DIR "/screen.vert",ATLAS_SHADER_DIR "/temporal.frag"};
     Shader post{ATLAS_SHADER_DIR "/screen.vert",ATLAS_SHADER_DIR "/post.frag"};
     Mesh3D box = Mesh3D::cube();
@@ -260,6 +271,12 @@ struct Renderer3D::Impl {
     ~Impl() { glDeleteTextures(1,&emptyGrid); glDeleteSamplers(1,&rawDepth); glDeleteTextures(1,&white); glDeleteVertexArrays(1,&screen); }
 
     void draw(const Scene3D& s,int width,int height,float time) {
+#ifdef _WIN32
+        if(s.citySkyline && s.indirectLight && !s.objects.empty()) {
+            drawDxr(dxr,s,width,height,time);
+            return;
+        }
+#endif
         if(!(s.renderScale>=.5f && s.renderScale<=1))
             throw std::invalid_argument("Invalid render scale");
         int w=std::max(1,int(std::lround(width*s.renderScale)));
@@ -920,11 +937,38 @@ struct Renderer3D::Impl {
             glUniform1f(airFilter.location("rangeMetres"),air.range);
             glDrawArrays(GL_TRIANGLES,0,3);
         }
-        bool prepared=withVolume || (hdr.film && (s.aperture>0 || accumulate)) || (accumulate && s.shafts>0);
+        bool tracing=s.indirectLight && s.paths && !s.paths->triangles.empty();
+        if(tracing) {
+            pathLight.begin((hdr.width+3)/4,(hdr.height+3)/4,Target::Color);
+            pathShader.use();
+            pathTree.upload(*s.paths);
+            bind(0,hdr.texture);
+            glUniform1i(pathShader.location("tree"),1);
+            pathShader.setMat4("vp",vp);
+            vec(pathShader,"eye",s.camera.eye);
+            vec(pathShader,"sun",sun);
+            vec(pathShader,"sunlight",s.sunlight);
+            vec(pathShader,"horizon",s.horizon);
+            vec(pathShader,"zenith",s.zenith);
+            glUniform1ui(pathShader.location("sampleIndex"),accumulate?sampleIndex++:0u);
+            int count=std::min(8,int(s.lights.size()));
+            glUniform1i(pathShader.location("lampCount"),count);
+            for(int i=0;i<count;i++) {
+                auto index="["+std::to_string(i)+"]";
+                vec(pathShader,("lampPos"+index).c_str(),s.lights[i].position);
+                vec(pathShader,("lampPower"+index).c_str(),s.lights[i].intensity);
+            }
+            glDrawArrays(GL_TRIANGLES,0,3);
+        }
+        bool prepared=tracing || withVolume || (hdr.film && (s.aperture>0 || accumulate)) || (accumulate && s.shafts>0);
         if(prepared) {
             processed.begin(hdr.width,hdr.height,Target::Color);
             transport.use();
             setupTransport(transport);
+            bind(14,tracing?pathLight.texture:white);
+            glUniform1i(transport.location("pathLight"),14);
+            glUniform1i(transport.location("tracing"),tracing);
+            if(tracing) glUniform1i(transport.location("indirectLight"),0);
             bindRays(transport);
             bind(8,air.density>0?filteredAir.texture:withVolume?atmosphere.texture:white);
             bind(9,withVolume?atmosphere.film:white);

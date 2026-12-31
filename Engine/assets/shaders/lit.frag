@@ -139,6 +139,7 @@ float noise(vec2 p) {
     return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
                mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
 }
+#include "optics.glsl"
 #include "architecture.glsl"
 #include "fabric.glsl"
 uniform sampler2D panorama;
@@ -198,16 +199,18 @@ vec3 fresnel(vec3 f,float x) {
 vec3 direct(vec3 n,vec3 v,vec3 l,vec3 f0,float rough,float metal) {
     vec3 h=normalize(l+v);
     float nl=max(dot(n,l),0.), nv=max(dot(n,v),.001), nh=max(dot(n,h),0.);
-    float a2=rough*rough*rough*rough;
+    float a2=max(rough*rough*rough*rough,1e-5);
     float t=nh*nh*(a2-1.)+1.;
     float D=a2/(PI*t*t);
-    float k=(rough+1.)*(rough+1.)*.125;
-    float G=nv/(nv*(1.-k)+k)*nl/(nl*(1.-k)+k);
+    // Height-correlated Smith visibility for GGX, including 1/(4 NoL NoV).
+    float sigmaV=nl*sqrt(nv*nv*(1.-a2)+a2);
+    float sigmaL=nv*sqrt(nl*nl*(1.-a2)+a2);
+    float vis=.5/max(sigmaV+sigmaL,1e-6);
     vec3 F=fresnel(f0,dot(h,v));
     // Approximate scattering by widening the red diffuse lobe at the terminator.
     vec3 wrap=surface.x*vec3(.39,.17,.10);
     vec3 diffuse=max((dot(n,l)+wrap)/(1.+wrap),vec3(0));
-    return (1.-F)*(1.-metal)*pigment*diffuse/PI + D*G*F*nl/max(4.*nl*nv,.0001);
+    return (1.-F)*(1.-metal)*pigment*diffuse/PI + D*vis*F*nl;
 }
 #include "line_lights.glsl"
 // World projection keeps grain at a fixed scale across differently
@@ -621,9 +624,17 @@ void main() {
             rough+=.057*(noise(dermis*.56)-.5);
         }
         vec3 transmitted=vec3(0);
+        float glazing=0.,poolCover=0.;
+        vec3 paneR=vec3(0),cabinT=vec3(0);
 #ifndef LANDSCAPE_PASS
         if((finishType==1 || finishType==2 || finishType==7) && abs(geometric.y)<.2)
-            transmitted=facade(geometric,v,rough,metal,n,materialAO);
+            transmitted=facade(geometric,v,rough,metal,n,materialAO,glazing,paneR);
+        if(finishType==9) {
+            windowSlab(clamp(dot(n,v),0.,1.),.005,vec3(106.,72.,59.),paneR,cabinT);
+            glazing=1.;
+            pigment=vec3(0);
+            metal=0.;
+        }
         if((finishType==3 || finishType==4) && geometric.y>.93) paving(rough,n);
         float undercar=1.;
         if(finishType==3 && geometric.y>.93 && vehicleCount>0) {
@@ -645,6 +656,7 @@ void main() {
                 vec2 ripple=waves(skylightAccess,mask);
                 vec3 top=normalize(vec3(N.x*.34+ripple.x,1.,N.z*.34+ripple.y));
                 film=vec4(top*.5+.5,mask);
+                poolCover=mask;
                 n=normalize(mix(n,top,mask*.97));
                 rough=mix(rough,.15,mask);
                 pigment*=1.-.56*mask;
@@ -679,6 +691,8 @@ void main() {
             }
         }
         vec3 f0=mix(vec3(max(.012,.04-.012*surface.x-.053*finish.x)),pigment,metal);
+        f0=mix(f0,vec3(.02037),poolCover);
+        f0=mix(f0,vec3(.04258),glazing);
         vec3 ambient=skylightAccess*mix(zenith,horizon,.27)*(.36+.34*n.y);
         bool coveredGround=canopyParams.x>0. && puddles;
         // Trunks and stone should keep their own local skylight as the
@@ -708,7 +722,9 @@ void main() {
             // Avoid turning dry dirt into a polished surface at low angles.
             reflectionWeight=mix(reflectionWeight,f0,rough*rough);
         }
-        c+=mix(incident*materialAO,ambient,rough*rough)*reflectionWeight*(1.-.6*rough);
+        // Water reflection is composited in the transport pass.
+        vec3 environmentSpec=mix(incident*materialAO,ambient,rough*rough)*reflectionWeight*(1.-.6*rough);
+        c+=mix(environmentSpec*(1.-poolCover),incident*paneR,glazing);
         float visible=visibility(normalize(N));
         if(finish.x>0.) {
             c*=finishType==10?.78:.54;
@@ -747,8 +763,7 @@ void main() {
         }
         if(stripCount>0) c+=lineLighting(n,v,f0,rough,metal)*materialAO;
         if(finishType==9) {
-            vec3 coat=fresnel(vec3(.093),dot(n,v));
-            c=c*.54+coat*incident+(1.-coat)*cabin(v,incident);
+            c+=cabinT*cabin(v,incident);
         }
         if(finishType==8) {
             // Dielectric top coat on the metallic base. Keep the environment
@@ -768,8 +783,13 @@ void main() {
             vec3 delta=positions[i]-world;
             vec3 l=normalize(delta);
             vec3 energy=lightEnergy(i,l,skylightAccess);
+            // Approximate a finite luminaire by its angular radius in GGX
+            // slope space. Distant lamps retain sharp glass highlights.
+            float angular2=.0144/(.0144+dot(delta,delta));
+            float broadened=sqrt(sqrt(rough*rough*rough*rough+angular2));
+            float lampRough=mix(max(rough,.39),clamp(broadened,.16,1.),max(glazing,poolCover));
             vec3 response=detailParams.z>0.?hairLight(t,n,v,l,shift,storm.y)
-                :direct(n,v,l,f0,max(rough,.39),metal);
+                :direct(n,v,l,f0,lampRough,metal);
             c+=(puddles?.11:1.)*energy*response/(.1+dot(delta,delta));
         }
         if(detailParams.y>0.) {

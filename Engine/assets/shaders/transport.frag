@@ -8,6 +8,7 @@ uniform bool wet,occlusion;
 uniform vec3 lens,eye;
 uniform mat4 vp;
 #define HAS_VOLUME
+#include "optics.glsl"
 #include "transport.glsl"
 
 uniform sampler2D airLight,airFilter;
@@ -39,9 +40,31 @@ vec3 integrate(vec3 c,float depth) {
     vec3 fallback=c*pass+canopyHorizon*(1.-pass)*.51;
     return mix(fallback,(light+c*multiplier)/max(total,1.e-7),smoothstep(.0001,.02,total));
 }
+uniform sampler2D pathLight;
+uniform bool tracing;
+vec3 gatherPaths(float depth){
+    vec2 size=vec2(textureSize(pathLight,0));
+    vec2 center=uv*size-.5;
+    vec3 sum=vec3(0);
+    float total=0.;
+    for(int j=-3;j<=3;j++) for(int i=-3;i<=3;i++){
+        vec2 pixel=floor(center+.5)+vec2(i,j);
+        vec4 hit=textureLod(pathLight,(pixel+.5)/size,0.);
+        float dz=(hit.a-depth)/(.035+.021*depth);
+        vec2 delta=pixel-center;
+        float w=exp(-.15*dot(delta,delta))/(1.+dz*dz*dz*dz);
+        sum+=hit.rgb*w;
+        total+=w;
+    }
+    return sum/max(total,.25);
+}
 void main() {
     vec4 raw=textureLod(source,uv,0.);
     vec3 c=transport(raw.rgb);
+    if(tracing && raw.a<60.){
+        vec3 receiver=clamp(sqrt(max(raw.rgb,vec3(0)))*1.25,.045,.78);
+        c+=.42*receiver*gatherPaths(raw.a);
+    }
     if(integrated) {
         float water=textureLod(film,uv,0.).g;
         c=integrate(c,water<0.?-water:raw.a);

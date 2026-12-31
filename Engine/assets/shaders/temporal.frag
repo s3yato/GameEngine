@@ -39,7 +39,10 @@ void main() {
     vec3 extent=1.35*deviation+.001;
     old=clamp(old,min(current,mean-extent),max(current,mean+extent));
     float diff=abs(dot(current-old,vec3(.25,.5,.25)));
-    float weight=mix(.88,.52,smoothstep(.04,.32,diff))*(1.-smoothstep(.008,.04,error));
+    float speed=length(velocity.xy*vec2(size));
+    float moving=smoothstep(1.2,12.,speed);
+    float weight=mix(.88,.42,smoothstep(.035,.21,diff))*(1.-smoothstep(.006,.026,error));
+    weight*=1.-moving*mix(.18,.58,smoothstep(.016,.11,diff));
     vec3 result=mix(current,old,weight);
     color.rgb=result/max(.001,1.-dot(result,vec3(.25,.5,.25)));
 }

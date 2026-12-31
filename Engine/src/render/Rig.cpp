@@ -6,6 +6,9 @@
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 #include <algorithm>
+#ifdef _MSC_VER
+#include <ppl.h>
+#endif
 #include <map>
 #include "HairField.hpp"
 #include "ExpressionSurface.hpp"
@@ -314,7 +317,7 @@ struct Part {
         skin(joints);
         if(material.cloth>0) simulate(pose);
         if(!locks.empty()) animateLocks(pose);
-        if(mesh && (material.hair>0 || material.fiberRibbon)) uploadHair();
+        // GL-only uploads run on the context thread after deformation.
         if(mesh) mesh->updateVertices(output);
         // Copy the same skinned positions and normals to both sides of each seam.
         for(auto& section:sections) {
@@ -327,7 +330,7 @@ struct Part {
                 size_t i=0;
                 for(auto index:section.source) strain[i++]=surface.strain(index);
                 for(auto edge:section.edges) strain[i++]=.5f*(strain[edge.a]+strain[edge.b]);
-                section.mesh->setFaceStrain(strain);
+                // Uploaded with the other GL attributes on the render thread.
             }
             section.mesh->updateVertices(section.vertices);
         }
@@ -644,7 +647,16 @@ void Rig::evaluate(const Pose& pose) {
         j.delta=j.delta*M::translation(p.x,p.y,p.z)*found->second*M::translation(-p.x,-p.y,-p.z);
     }
     detail::LidMotion lids(pose);
-    for(auto& p:data->parts) if(p.visible) p.deform(pose,data->joints,lids);
+    auto deformPart=[&](Part& p){if(p.visible)p.deform(pose,data->joints,lids);};
+#ifdef _MSC_VER
+    concurrency::parallel_for_each(data->parts.begin(),data->parts.end(),deformPart);
+#else
+    std::for_each(data->parts.begin(),data->parts.end(),deformPart);
+#endif
+    for(auto& p:data->parts)if(p.visible){
+        if(p.mesh && (p.material.hair>0 || p.material.fiberRibbon))p.uploadHair();
+        for(auto& section:p.sections)if(section.faceSurface)section.mesh->setFaceStrain(section.strain);
+    }
 }
 std::unique_ptr<Mesh3D> Rig::bakePart(const std::string& name) const {
     for(const auto& part:data->parts) if(part.name==name && part.mesh && part.visible)
