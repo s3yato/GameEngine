@@ -17,6 +17,12 @@ struct Vertex3D { Vec3 position, normal; float u{}, v{}; };
 
 // Indexed triangles. Create and destroy while the GL context is current.
 class Mesh3D {
+    friend class DxrCity;
+    inline static unsigned nextIdentity=0;
+    unsigned identity=++nextIdentity;
+    std::vector<Vertex3D> animated;
+    bool pendingUpload=false;
+    void uploadAnimated();
     unsigned vao{}, buffers[6]{}, generation{};
     int count{};
     size_t vertexCount{};
@@ -145,7 +151,14 @@ struct VehicleFootprint {
     float halfWidth,halfLength,trackRadius,axleOffset;
     float lamps=1; // multiplier for the lights projected onto the road
 };
+struct PathTriangle { Vec3 a,b,c; int material; };
+struct PathScene {
+    std::vector<PathTriangle> triangles;
+    std::vector<Material3D> materials;
+    unsigned revision=0;
+};
 struct Scene3D {
+    const PathScene* paths=nullptr;
     ReflectionProbe probe;
     Camera3D camera;
     Vec3 sunDirection{.6f,.5f,-.7f}, sunlight{4,3,2};
@@ -167,6 +180,7 @@ struct Scene3D {
     const Texture* canopy = nullptr;
     float canopyBase=0, canopySpacing=5;
     bool indirectLight = false;
+    bool probeLighting = false;
     Vec3 contacts[2]{};
     Vec3 footfalls[2]{{0,0,-1},{0,0,-1}}; // x, z, impact time
     bool planarPuddles=false;
@@ -196,6 +210,7 @@ class Renderer3D {
 public:
     Renderer3D();
     ~Renderer3D();
+    static bool supportsDxr();
     void render(const Scene3D&, int width, int height, float seconds);
 };
 }

@@ -10,6 +10,7 @@ uniform vec3 eye;
 uniform sampler2D film;
 uniform bool wet,occlusion;
 
+#include "optics.glsl"
 #include "transport.glsl"
 uniform bool prepared;
 uniform vec2 weather;

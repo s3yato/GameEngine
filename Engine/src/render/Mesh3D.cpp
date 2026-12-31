@@ -105,10 +105,19 @@ void Mesh3D::updateIndices(std::span<const unsigned> indices) {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size_bytes(),indices.data(),GL_STREAM_DRAW);
     glBindVertexArray(0);
     count=indices.size();
+    // A tear changes connectivity. A DXR vertex refit cannot reuse the old index buffer.
+    identity=++nextIdentity;
 }
 void Mesh3D::updateVertices(std::span<const Vertex3D> vertices) {
     if(vertices.size()!=vertexCount) throw std::invalid_argument("Mesh vertex count changed");
+    animated.assign(vertices.begin(),vertices.end());
     clusters.clear(); // animated positions invalidate the original bounds
+    ++generation;
+    pendingUpload=true;
+}
+void Mesh3D::uploadAnimated(){
+    pendingUpload=false;
+    std::span<const Vertex3D> vertices(animated);
     // Keep the last streamed surface on the GPU. The renderer checks generation
     // numbers before sampling it, since simulation and rendering may differ in rate.
     if(!buffers[3]) glGenBuffers(1,buffers+3);
@@ -125,9 +134,9 @@ void Mesh3D::updateVertices(std::span<const Vertex3D> vertices) {
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex3D),
                           reinterpret_cast<void*>(offsetof(Vertex3D,u)));
     glBindVertexArray(0);
-    ++generation;
 }
 void Mesh3D::draw() const {
+    if(pendingUpload)const_cast<Mesh3D*>(this)->uploadAnimated();
     glBindVertexArray(vao);
     glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_INT,nullptr);
 }

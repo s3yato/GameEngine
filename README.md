@@ -30,6 +30,8 @@ ctest --test-dir build --output-on-failure
 
 Walk with **WASD**, hold **Shift** to run, drag with the **right mouse button** to orbit, and press **C** for the portrait camera. **R** toggles rain and **I** toggles indirect lighting. Run `./build/Sandbox/Trail --city` for the district.
 
+The city starts with indirect lighting. Use `--city --smooth` for rasterization or `--city --gi` for indirect lighting. On Windows with the SDK's DXC compiler and DXR 1.1 hardware, **Y** toggles path tracing and `--city --dxr` starts it directly. **I** switches between GI and rasterization. Without DXR the city uses OpenGL. Configure with `-DATLAS_DXR=OFF` to skip the Windows backend. Run from the build tree with the source assets available.
+
 Run `./build/Sandbox/PhysicsPlayground` to throw balls at a stack of blocks with **Space** and rebuild it with **R**. In Trail and the city, **B** throws a box, **T** throws a ball and **X** clears thrown objects. The [physics project template](Engine/Physics.md) uses bundled [Jolt Physics 5.3.0](Engine/vendor/Jolt-LICENSE.txt).
 
 In the city, press **V** near a parked or slow-moving car to drive. **K**, **L** and **O** break glass or detach a door or wheel. Hold **Left Shift** for rear parts. Use **WASD** and **Space** for the handbrake. Stop and press **V** to exit. **H** toggles the ragdoll on foot, **J** rebuilds the crates and **U** resets the car and character.

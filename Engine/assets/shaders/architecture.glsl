@@ -1,7 +1,8 @@
 // Facade UVs count rooms across and floors up. The window reveals a
 // box behind the wall, with a different visibility and light per room.
 uniform int finishType;
-vec3 facade(vec3 n,vec3 v,inout float rough,inout float metal,inout vec3 mapped,inout float ao) {
+vec3 facade(vec3 n,vec3 v,inout float rough,inout float metal,inout vec3 mapped,inout float ao,
+            out float glazing,out vec3 reflectance) {
     vec2 st=texcoord, f=fract(st);
     vec2 axis=vec2(n.z,-n.x);
     vec2 id=floor(st)+floor(vec2(dot(world.xz,n.xz),dot(world.xz,axis)-2.774*st.x)+.5)*13.;
@@ -23,11 +24,19 @@ vec3 facade(vec3 n,vec3 v,inout float rough,inout float metal,inout vec3 mapped,
     wall*=.64+.36*smoothstep(0.,.042,edge.y);
     wall*=.63+.37*smoothstep(0.,.22,st.y);
     vec3 glass=mix(vec3(.016,.039,.068),vec3(.073,.131,.17),seed);
-    mapped=normalize(mix(mapped,n,pane));
+    glazing=pane*(1.-frame);
+    float ci=clamp(dot(n,v),0.,1.);
+    float thickness=tower?.012:.006;
+    vec3 throughput;
+    windowSlab(ci,thickness,tower?vec3(31.,14.,9.):vec3(9.,3.,5.),reflectance,throughput);
+    // Slight bow at the centre of each pane, zero mean slope.
+    vec2 slope=.0035*sin(6.28318*f)*(1.-smoothstep(.02,.12,max(aa.x,aa.y)));
+    mapped=normalize(mix(mapped,n+vec3(axis.x*slope.x,slope.y,axis.y*slope.x),pane));
     ao=mix(ao,1.,pane);
     pigment=mix(wall,mix(glass,vec3(.046),frame),pane);
     rough=mix(rough,.13+.14*frame,pane);
-    metal=mix(metal,.61,pane);
+    metal=mix(metal,.61*frame,pane);
+    pigment*=1.-glazing;
     // Trace through the front face of a room in normalized cell space.
     // On side walls and the ceiling the depth is a texture coordinate.
     vec2 d=vec2(dot(v.xz,axis),v.y*.86)/max(.035,dot(n,v));
@@ -35,6 +44,9 @@ vec3 facade(vec3 n,vec3 v,inout float rough,inout float metal,inout vec3 mapped,
     // coordinates but continue the same interior ray across each pane.
     bool lounge=lobby && finishType==7;
     vec2 start=lounge?vec2(st.x,f.y):f;
+    // The second interface restores the incident direction in room air.
+    vec3 bent=refract(-v,n,1./1.52);
+    start+=vec2(dot(bent.xz,axis),bent.y)*thickness/(vec2(2.774,3.22)*max(.1,-dot(n,bent)));
     vec2 room=lounge?vec2(5.,1.):vec2(1.);
     vec2 side=mix(room-start,start,step(vec2(0),d))/max(abs(d),vec2(.0001));
     float depth=lobby?1.32:1.;
@@ -154,8 +166,7 @@ vec3 facade(vec3 n,vec3 v,inout float rough,inout float metal,inout vec3 mapped,
         interior*=1.-blinds*(.57+.26*fade*sin(f.y*174.));
         interior*=.28+.72*smoothstep(.06,.19,edge.x);
     }
-    float transmission=1.-pow(1.-clamp(dot(n,v),0.,1.),4.);
-    vec3 inside=tint*light*pane*(1.-frame)*interior*transmission;
+    vec3 inside=tint*light*glazing*interior*throughput;
     if(finishType==7) {
         // Concealed uplights at the sill and in the entrance soffit.
         float glow=exp(-f.y*9.)+.078*exp(-f.y*1.6);

@@ -660,13 +660,32 @@ class Trail final : public IGame {
 public:
     Trail(bool test,bool bench,Reel movie,bool portraitBench,bool longRun,bool city):sampleCount(longRun?300:60),reel(movie),urban(city),benchmark(bench),capture(test),close(portraitBench) {}
     bool performance=false,physicsCheck=false;
+    bool preview=false,motionTest=false,trafficTest=false,switchTest=false;
+    bool native=false,fullscreenKey=false,startDXR=false,startGI=false,pathHeld=false;
+    void sizeWindow(){
+        auto* window=glfwGetCurrentContext();
+        auto* monitor=glfwGetPrimaryMonitor();
+        auto* mode=glfwGetVideoMode(monitor);
+        int x=0,y=0;glfwGetMonitorPos(monitor,&x,&y);
+        int w=native?mode->width:1152,h=native?mode->height:648;
+        glfwSetWindowAttrib(window,GLFW_DECORATED,!native);
+        glfwSetWindowSize(window,w,h);
+        glfwSetWindowPos(window,x+(mode->width-w)/2,y+(mode->height-h)/2);
+    }
     void title() {
         std::string label=urban?"Atlas | V Drive/exit · K Glass · L Door · O Wheel · U Reset · H Ragdoll · J Crates · N Sunset":"Atlas | Trail";
-        label+="     WASD · Shift · Space     RMB · C     B Box · T Ball · X Clear     R Rain · I GI     P ";
-        label+=performance?"75%":"100%";
+        label+="     WASD · Shift · Space     RMB · C     B Box · T Ball · X Clear     R Rain · I GI · P Scale";
+#ifdef ATLAS_HAS_DXR
+        if(urban && Renderer3D::supportsDxr()) label+=" · Y Path Tracing";
+        if(urban && Renderer3D::supportsDxr() && (world?world->scene.indirectLight:(startDXR||startGI)))
+            label+=(world?world->scene.probeLighting:startGI)?" DXR GI 100%":" DXR Path Tracing 100%";
+        else
+#endif
+            label+=performance?" 75%":" 100%";
         glfwSetWindowTitle(glfwGetCurrentContext(),label.c_str());
     }
     void initialize() override {
+        if(native)sizeWindow();
         title();
         glfwSwapInterval(1);
         if(urban) {
@@ -693,6 +712,11 @@ public:
             if(std::abs(settled.y-world->player.ground(settled.x,settled.z)-.13f)>.12f)
                 throw std::runtime_error("Physics probe missed scene ground");
             sim.remove(probe);
+        }
+        if(urban){
+            world->scene.indirectLight=startDXR || startGI;
+            world->scene.probeLighting=startGI;
+            world->scene.filmGrain=0;
         }
     }
     void update(float dt,const Input& input) override {
@@ -858,6 +882,8 @@ public:
         dt=std::min(dt,.05f);
         auto key=[&](int k){ return input.isKeyPressed(k); };
         if(key(GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(glfwGetCurrentContext(),1);
+        if(urban && key(GLFW_KEY_F11) && !fullscreenKey){native=!native;sizeWindow();}
+        fullscreenKey=key(GLFW_KEY_F11);
         if(key(GLFW_KEY_C) && !toggle) {
             close=!close;
             world->portraitYaw=.314f; world->portraitPitch=.033f;
@@ -870,12 +896,28 @@ public:
         }
         duskHeld=key(GLFW_KEY_N);
         if(key(GLFW_KEY_R) && !rainHeld) world->raining=!world->raining;
-        if(key(GLFW_KEY_I) && !giHeld) world->scene.indirectLight=!world->scene.indirectLight;
-        if(key(GLFW_KEY_P) && !scaleHeld) {
+        if((key(GLFW_KEY_I) && !giHeld) || (switchTest && (frame==5 || frame==14))) {
+            auto& scene=world->scene;
+            scene.indirectLight=urban?!(scene.indirectLight && scene.probeLighting):!scene.indirectLight;
+            scene.probeLighting=urban && scene.indirectLight;
+            ++world->scene.historyRevision;
+            title();
+        }
+        if(key(GLFW_KEY_P) && !scaleHeld && !(urban && world->scene.indirectLight)) {
             performance=!performance;
             title();
         }
         scaleHeld=key(GLFW_KEY_P);
+#ifdef ATLAS_HAS_DXR
+        if(urban && Renderer3D::supportsDxr() && ((key(GLFW_KEY_Y) && !pathHeld) || (switchTest && (frame==20 || frame==29)))){
+            auto& scene=world->scene;
+            scene.indirectLight=!scene.indirectLight || scene.probeLighting;
+            scene.probeLighting=false;
+            ++scene.historyRevision;
+            title();
+        }
+        pathHeld=key(GLFW_KEY_Y);
+#endif
         giHeld=key(GLFW_KEY_I);
         rainHeld=key(GLFW_KEY_R);
         auto* window=glfwGetCurrentContext();
@@ -1062,6 +1104,11 @@ public:
             world->frame(urban?.36f+.38f*cosf((t-4.5f)*.81f):t<7.f?1.38f:.16f,.31f,3.8f,t<4.5f);
             return;
         }
+        if(motionTest){
+            actor.move({0,0,trafficTest?0.f:-3.8f},1.f/24,0,0);
+            world->frame(trafficTest?.403f:.40f+.16f*sinf(frame*.084f),height,distance,false);
+            return;
+        }
         if(benchmark) {
             if(close) world->portraitYaw=.9f*cosf(frame*.042f);
             actor.move(close?Vec3{}:urban?Vec3{0,0,-3.8f}:forward*3.8f,1.f/60,0,0);
@@ -1125,6 +1172,26 @@ public:
             const char* names[]={"StartPhysics.ppm","Ragdoll.ppm","Boarding.ppm","Crash.ppm","Exit.ppm","Damage.ppm","Crush.ppm","Pole.ppm"};
             saveFrame(names[frame],w,h);
             if(++frame==8) glfwSetWindowShouldClose(window,1);
+            return;
+        }
+        if(motionTest){
+            if(switchTest && (frame==4 || frame==13 || frame==19 || frame==28 || frame==35)){
+                const bool expected=frame==13 || (frame==28 && Renderer3D::supportsDxr());
+                if(world->scene.indirectLight!=expected || (expected && world->scene.probeLighting!=(frame==13)))
+                    throw std::runtime_error("City lighting mode switch failed");
+                if(expected && !Renderer3D::supportsDxr() && (!world->scene.paths || world->scene.paths->triangles.empty()))
+                    throw std::runtime_error("Missing OpenGL city geometry for indirect lighting");
+                std::cout<<frame<<" "<<(world->scene.indirectLight?(world->scene.probeLighting?"GI":"DXR"):"Smooth")<<std::endl;
+                saveFrame(("Switch"+std::to_string(frame)+".ppm").c_str(),w,h);
+            }
+            int first=trafficTest?54:36;
+            if(frame>=first && frame<first+6)saveFrame(("Motion"+std::to_string(frame-first+36)+".ppm").c_str(),w,h);
+            if(++frame==first+6)glfwSetWindowShouldClose(window,1);
+            return;
+        }
+        if(preview && ++frame==40){
+            saveFrame("Preview.ppm",w,h);
+            glfwSetWindowShouldClose(window,1);
             return;
         }
         if(reel!=Reel::None) {
@@ -1326,8 +1393,9 @@ public:
     void shutdown() override { world.reset(); }
 };
 int main(int argc,char** argv) try {
-    bool city=argc>1 && std::string_view(argv[1])=="--city";
-    if(city) { ++argv; --argc; }
+    bool direct=argc==1 && std::string_view(argv[0]).ends_with("CityRTX.exe");
+    bool city=direct || (argc>1 && std::string_view(argv[1])=="--city");
+    if(city && !direct) { ++argv; --argc; }
     bool capture=argc>1 && std::string_view(argv[1])=="--capture";
     bool portraitBench=argc>1 && std::string_view(argv[1])=="--benchmark-portrait";
     bool longRun=argc>1 && std::string_view(argv[1])=="--benchmark-route";
@@ -1337,9 +1405,25 @@ int main(int argc,char** argv) try {
               !city && mode=="--pond-reel"?Reel::Pond:!city && mode=="--probe-reel"?Reel::Probe:Reel::None;
     Trail game(capture,benchmark,reel,portraitBench,longRun,city);
     game.physicsCheck=city && mode=="--physics-check";
-    game.performance=argc>2 && std::string_view(argv[2])=="--performance";
+    game.preview=mode=="--preview";
+    game.trafficTest=city && mode=="--traffic-test";
+    game.switchTest=city && mode=="--switch-test";
+    game.motionTest=city && (mode=="--motion-test" || game.trafficTest || game.switchTest);
+    game.native=direct;
+    game.startGI=city && !game.switchTest && !game.physicsCheck && !capture && !benchmark && reel==Reel::None;
+    for(int i=1;i<argc;i++){
+        std::string_view arg=argv[i];
+        if(city && arg=="--native")game.native=true;
+        if(city && arg=="--gi")game.startGI=true;
+        if(city && arg=="--dxr"){
+            if(!Renderer3D::supportsDxr()) throw std::runtime_error("DXR 1.1 unavailable. Use --gi or --smooth.");
+            game.startDXR=true;game.startGI=false;
+        }
+        if(city && arg=="--smooth"){game.startDXR=false;game.startGI=false;}
+        if(arg=="--performance")game.performance=true;
+    }
     bool movie=reel!=Reel::None;
-    Application app(game,movie?640:1152,movie?360:648,!capture && !benchmark && !movie && !game.physicsCheck);
+    Application app(game,movie?640:1152,movie?360:648,!capture && !benchmark && !movie && !game.motionTest && !game.physicsCheck);
     app.run();
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';

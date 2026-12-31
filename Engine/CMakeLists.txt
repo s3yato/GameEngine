@@ -80,3 +80,25 @@ endif()
 add_subdirectory(vendor)
 target_link_libraries(TinyEngine PRIVATE Jolt)
 target_sources(TinyEngine PRIVATE src/physics/PhysicsWorld.cpp)
+
+option(ATLAS_DXR "Build the Windows DXR city renderer" ${WIN32})
+if(WIN32 AND ATLAS_DXR)
+    find_program(ATLAS_DXC dxc HINTS
+        "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+        "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64")
+    if(NOT ATLAS_DXC)
+        message(STATUS "DXC not found, using OpenGL")
+        return()
+    endif()
+    target_sources(TinyEngine PRIVATE src/render/DxrCity.cpp)
+    target_link_libraries(TinyEngine PRIVATE d3d12 dxgi)
+    target_compile_definitions(TinyEngine PUBLIC ATLAS_HAS_DXR PRIVATE ATLAS_DXIL_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    set(dxr_src "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/CityDXR.hlsl")
+    foreach(entry trace traceGI filter resolve probes)
+        set(binary "${CMAKE_CURRENT_BINARY_DIR}/${entry}.dxil")
+        add_custom_command(OUTPUT "${binary}"
+            COMMAND "${ATLAS_DXC}" -T cs_6_5 -E ${entry} -O3 -Fo "${binary}" "${dxr_src}"
+            DEPENDS "${dxr_src}" VERBATIM)
+        target_sources(TinyEngine PRIVATE "${binary}")
+    endforeach()
+endif()
