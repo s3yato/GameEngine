@@ -1,6 +1,6 @@
 # Atlas • движок на C++20
 
-[Создать проект](NewProject.cmake) · [Пример main.cpp](starter/main.cpp) · [Окно и цикл](include/atlas/App3D.hpp) · [Сцена и материалы](include/atlas/render/Renderer3D.hpp) · [Шейдеры](assets/shaders)
+[Физика 3D и шаблон проекта](Physics.md) · [Создать проект](NewProject.cmake) · [Пример main.cpp](starter/main.cpp) · [Окно и цикл](include/atlas/App3D.hpp) · [Сцена и материалы](include/atlas/render/Renderer3D.hpp) · [Шейдеры](assets/shaders)
 
 ## Первый запуск на Mac
 

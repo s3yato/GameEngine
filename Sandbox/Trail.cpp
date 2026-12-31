@@ -1,3 +1,6 @@
+#include <atlas/physics/StreetProps.hpp>
+#include <atlas/physics/Ragdoll.hpp>
+#include <atlas/animation/VehicleEntry.hpp>
 #include <atlas/Application.hpp>
 #include <atlas/render/Rig.hpp>
 #include "Capture.hpp"
@@ -202,7 +205,8 @@ struct Actor {
         anger+=(stern-anger)*blend;
     }
 
-    void draw(Scene3D& s) {
+    M lastModel=M::identity();
+    void draw(Scene3D& s,const Ragdoll& rag,const VehicleEntry* seat) {
         float speed=sqrtf(velocity.dot(velocity));
         float walk=std::min(1.f,speed/1.48f), run=std::clamp((speed-1.48f)/2.32f,0.f,1.f);
         float cycle=6.283185f*phase;
@@ -322,13 +326,16 @@ struct Actor {
         e["jawOpen"]=.014f*(1+breath)*(1-smile)+effort*(.085f+.045f*breath);
         model.at(1,3)=gait.apply(rig,pose,center,pos,yaw,phase,walk,run,air,vertical,compression,
             [&](float x,float z){return ground(x,z);},jumpingLeft);
+        if(seat) seat->apply(rig,pose,model);
         clothing.bend(rig,pose);
+        lastModel=model;
+        if(rag.active()) rag.apply(pose,model);
         rig.evaluate(pose);
         auto& skin=rig.material("base");
         skin.expression={cheekRaise,anger,blink};
         rig.material("high-poly").headFrame=model*rig.attachment("Head");
         rig.submit(s,model);
-        vest.draw(s,rig,model,clothForce,clock);
+        if(!seat || seat->t<.42f) vest.draw(s,rig,model,clothForce,clock);
         clothing.draw(s,rig,model,pose);
         std::erase_if(s.splashes,[&](auto& hit){return clock<hit.start || clock-hit.start>.55f;});
         for(float side:{1.f,-1.f}) {
@@ -359,6 +366,96 @@ struct Actor {
 };
 
 struct World {
+    std::shared_ptr<PhysicsWorld> physics=std::make_shared<PhysicsWorld>();
+    PhysicsProps props{physics};
+    BodyHandle actorBody{},car{};
+    Ragdoll rag{*physics};
+    StreetProps street{physics};
+    bool driving=false;
+    float steering=0;
+    void stand(Vec3 p) {
+        rag.clear();
+        p.y=player.ground(p.x,p.z);
+        player.pos=p; player.velocity={}; player.vertical=0; player.grounded=true;
+        actorBody=physics->capsule(p+Vec3{0,.87f,0},.28f,1.74f,{BodyMotion::Kinematic});
+    }
+    void fall(Vec3 kick,std::optional<Vec3> contact={}) {
+        physics->remove(actorBody);
+        rag.release(player.rig,player.lastModel,player.velocity+Vec3{0,player.vertical,0},kick,contact);
+        player.grounded=false;
+    }
+    void setupRoad() {
+        street.clear();
+        street.stack({-.38f,0,4.6f});
+        street.stack({2.38f,0,-7.2f});
+        street.stack({2.38f,0,-15.2f});
+    }
+    VehicleEntry seat;
+    int boarding=0;
+    void enterExit() {
+        if(!car.value || rag.active() || boarding) return;
+        if(!driving) {
+            auto next=city->nearestCar(player.pos);
+            if(!next.value) return;
+            car=next;
+            city->selectCar(car);
+        }
+        seat.car=physics->transform(car);
+        if(seat.axis(1).y<.45f) return;
+        Vec3 v=physics->velocity(car);
+        if(v.dot(v)>4) return;
+        float preferred=driving?seat.side:((player.pos-seat.axis(3)).dot(seat.axis(0))>0?1.f:-1.f);
+        for(float side:{preferred,-preferred}) {
+            seat.side=side;
+            seat.groundY.reset();
+            auto p=seat.outside();
+            auto ground=physics->ray(p+Vec3{0,.28f,0},p-Vec3{0,.54f,0});
+            if(ground && ground->body!=actorBody) seat.groundY=ground->point.y;
+            else seat.groundY=player.ground(p.x,p.z);
+            p=seat.outside();
+            bool blocked=false;
+            if(city->hasFrontDoor(car,side)) for(float angle:{24.f,46.f,68.f}) {
+                auto hinge=seat.axis(3)+seat.axis(0)*(side*1.01f)-seat.axis(2)*.94f;
+                auto end=hinge+seat.axis(0)*(side*1.03f*sinf(angle*.017453293f))+seat.axis(2)*(1.03f*cosf(angle*.017453293f));
+                auto hit=physics->ray(hinge,end);
+                if(hit && hit->body!=actorBody && hit->body!=car) blocked=true;
+            }
+            if(blocked) continue;
+            auto obstruction=physics->ray(p+Vec3{0,1.8f,0},p+Vec3{0,.23f,0});
+            if(obstruction && obstruction->body!=actorBody) continue;
+            physics->drive(car,0,0,1,1);
+            steering=0;
+            seat.start=driving?p:player.pos;
+            seat.startYaw=driving?atan2f(side*seat.axis(0).x,side*seat.axis(0).z):player.yaw;
+            seat.exiting=driving;
+            seat.hasDoor=city->hasFrontDoor(car,side);
+            seat.t=driving?1:0;
+            boarding=driving?-1:1;
+            if(!driving) physics->remove(actorBody);
+            driving=false;
+            player.velocity={};
+            return;
+        }
+    }
+    void animateEntry(float dt) {
+        seat.advance(dt);
+        seat.car=physics->transform(car);
+        city->openDoor(seat.side,seat.door());
+        player.pos=seat.target();
+        player.yaw=seat.yaw();
+        if(seat.t>=1 && boarding>0) {driving=true;boarding=0;}
+        else if(seat.t<=0 && boarding<0) {stand(seat.outside());boarding=0;}
+    }
+    void toss(Vec3 dir,bool ball) {
+        Vec3 start=player.pos+Vec3{0,1.33f,0};
+        Vec3 end=start+dir*.84f;
+        if(physics->ray(start+dir*.31f,end+dir*.32f)) return;
+        if(ball) props.sphere(end,.14f,{{.78f,.15f,.022f},0,.56f},
+            {.mass=.45f,.friction=.88f,.bounce=.74f,.continuous=true,.velocity=dir*10+Vec3{0,2,0}});
+        else props.breakableBox(end,{.44f,.38f,.37f},{{.42f,.22f,.072f},.05f,.7f},31,
+            {.mass=3,.friction=.7f,.continuous=true,.velocity=dir*3+Vec3{0,1,0},.rotationDegrees={9,27,6}});
+        props.limit(48);
+    }
     std::unique_ptr<Forest> forest;
     std::unique_ptr<City> city;
     Renderer3D renderer;
@@ -367,13 +464,14 @@ struct World {
     bool raining=true;
     bool dusk=true;
     float cameraFraction=1,previousTime=0,portraitYaw=.314f,portraitPitch=.033f;
-    explicit World(bool urban):forest(urban?nullptr:std::make_unique<Forest>(FOREST_DIR)),
-        city(urban?std::make_unique<City>():nullptr),player(forest.get(),city.get()) {
+    explicit World(bool urban):forest(urban?nullptr:std::make_unique<Forest>(FOREST_DIR,physics)),
+        city(urban?std::make_unique<City>("",physics):nullptr),player(forest.get(),city.get()) {
         if(city) {
             player.pos={.69f,0,8.2f};
             city->warm(player.pos);
             raining=false;
         }
+        actorBody=physics->capsule(player.pos+Vec3{0,.87f,0},.28f,1.74f,{BodyMotion::Kinematic});
         auto& s=scene;
         s.sunDirection={-.46f,.49f,-.95f}; s.sunlight={6.8f,4.95f,2.77f};
         s.horizon={.175f,.257f,.294f}; s.zenith={.132f,.228f,.34f};
@@ -419,7 +517,8 @@ struct World {
         player.portraitElevation=close?follow*std::clamp(portraitPitch*deg,-18.f,21.f):0.f;
         s.shadows.detailRadius=close?.4f:3.4f;
         s.brush=true;
-        player.draw(s);
+        if(driving) seat.car=physics->transform(car);
+        player.draw(s,rag,(boarding || driving)?&seat:nullptr);
         auto p=player.pos;
         auto& cam=s.camera;
         Vec3 front{sinf(player.yaw),0,cosf(player.yaw)};
@@ -436,8 +535,34 @@ struct World {
             cam.fov=42;
             s.focusDistance=distance; s.aperture=0;
         }
+        if(boarding) {
+            cam.target=seat.axis(3)+seat.axis(0)*(seat.side*.84f)+Vec3{0,.23f,0};
+            cam.eye=cam.target+seat.axis(0)*(seat.side*3.1f)+seat.axis(2)*2.5f+Vec3{0,1.25f,0};
+            cam.fov=43;
+        }
+        if(rag.active()) {
+            cam.target=rag.center()+Vec3{0,.22f,0};
+            cam.eye=cam.target+Vec3{sinf(angle)*3,1.4f,cosf(angle)*3};
+        }
+        if(driving) {
+            auto m=physics->transform(car);
+            Vec3 back{m.at(0,2),0,m.at(2,2)};
+            cam.target=p+Vec3{0,1.05f,0}-back*1.2f;
+            cam.eye=p+back*6.4f+Vec3{0,3.05f,0};
+            cam.fov=57;
+            s.footShadows=false;
+        } else s.footShadows=!rag.active();
         Vec3 boom=cam.eye-cam.target;
         float fraction=city?city->camera(cam.target,boom):1;
+        if((driving || rag.active()) && fraction<.5f && city) {
+            // Lift above low obstructions instead of pushing the camera into the subject.
+            boom.y+=driving?3.f:1.75f;
+            fraction=city->camera(cam.target,boom);
+            if(fraction<.5f) {
+                boom={0.05f,driving?7.f:3.f,.32f};
+                fraction=1;
+            }
+        }
         if(forest) for(auto& obj:forest->solid) {
             Vec3 d=cam.target-obj.root; d.y=0;
             Vec3 ray{boom.x,0,boom.z};
@@ -450,7 +575,7 @@ struct World {
         }
         float dt=player.clock-previousTime;
         previousTime=player.clock;
-        cameraFraction=close ? fraction : std::min(fraction,cameraFraction+(1-expf(-dt*6))*(fraction-cameraFraction));
+        cameraFraction=(close || driving || rag.active()) ? fraction : std::min(fraction,cameraFraction+(1-expf(-dt*6))*(fraction-cameraFraction));
         cam.eye=cam.target+boom*cameraFraction;
         cam.eye.y=std::max(cam.eye.y,player.ground(cam.eye.x,cam.eye.z)+.28f);
         unsigned part=0;
@@ -485,6 +610,27 @@ struct World {
             if(dusk) for(auto& light:s.lights) light.intensity=light.intensity*.46f;
             city->submit(s,p,elapsed);
         }
+        Vec3 center=p+Vec3{0,.87f,0};
+        if(!boarding && !driving && !rag.active()) {
+            auto delta=physics->position(actorBody)-center;
+            if(delta.dot(delta)>1) physics->teleport(actorBody,center);
+            else physics->move(actorBody,center);
+        }
+        physics->step(elapsed);
+        if(city) city->processDamage(elapsed);
+        if(city && !boarding && !driving && !rag.active()) for(auto hit:physics->impacts()) {
+            if(hit.a!=actorBody && hit.b!=actorBody) continue;
+            auto other=hit.a==actorBody?hit.b:hit.a;
+            if(hit.speed>3.5f && (city->isTraffic(other) || other==car)) {
+                auto direction=hit.normal*(hit.a==actorBody?-1.f:1.f);
+                fall(direction*(std::min(hit.speed,22.f)*27.f)+Vec3{0,30,0},hit.point);
+                break;
+            }
+        }
+        street.submit(s);
+        props.fracture();
+        props.limit(96);
+        props.submit(s);
     }
 };
 
@@ -506,14 +652,17 @@ class Trail final : public IGame {
     Reel reel;
     bool urban,benchmark,capture,close=false,toggle=false,giHeld=false,scaleHeld=false;
     int frame=0;
+    bool partHeld=false;
+    bool restoreHeld=false,vehicleHeld=false,ragHeld=false,resetHeld=false;
+    bool boxHeld=false,ballHeld=false;
     bool dragging=false,jumpHeld=false,rainHeld=false,duskHeld=false;
     double lastX=0,lastY=0;
 public:
     Trail(bool test,bool bench,Reel movie,bool portraitBench,bool longRun,bool city):sampleCount(longRun?300:60),reel(movie),urban(city),benchmark(bench),capture(test),close(portraitBench) {}
-    bool performance=false;
+    bool performance=false,physicsCheck=false;
     void title() {
-        std::string label=urban?"Atlas | Lumen Avenue   N Sunset":"Atlas | Trail";
-        label+="     WASD · Shift · Space     RMB · C     F · G     R Rain · I GI     P ";
+        std::string label=urban?"Atlas | V Drive/exit · K Glass · L Door · O Wheel · U Reset · H Ragdoll · J Crates · N Sunset":"Atlas | Trail";
+        label+="     WASD · Shift · Space     RMB · C     B Box · T Ball · X Clear     R Rain · I GI     P ";
         label+=performance?"75%":"100%";
         glfwSetWindowTitle(glfwGetCurrentContext(),label.c_str());
     }
@@ -526,8 +675,186 @@ public:
             distance=5.26f;
         }
         world=std::make_unique<World>(urban);
+        if(urban && !capture && !benchmark && reel==Reel::None) {
+            angle=-.36f;
+            height=1.28f;
+            world->car=world->physics->sedan({2.38f,0,8.2f},0);
+            world->physics->drive(world->car,0,0,1,1);
+            world->city->setPlayerCar(world->car);
+            world->setupRoad();
+        }
+        if(capture) {
+            auto& sim=*world->physics;
+            auto p=world->player.pos+Vec3{.85f,0,0};
+            p.y=world->player.ground(p.x,p.z);
+            auto probe=sim.sphere(p+Vec3{0,1,0},.13f,{.continuous=true});
+            for(int i=0;i<60;++i) sim.step(1.f/60);
+            auto settled=sim.position(probe);
+            if(std::abs(settled.y-world->player.ground(settled.x,settled.z)-.13f)>.12f)
+                throw std::runtime_error("Physics probe missed scene ground");
+            sim.remove(probe);
+        }
     }
     void update(float dt,const Input& input) override {
+        if(physicsCheck) {
+            auto& w=*world;
+            auto& actor=w.player;
+            if(frame==0) actor.move({},.033f,0,0);
+            if(frame==1) {
+                w.fall({44,12,-86});
+                float peak=0;
+                for(int i=0;i<200;i++) {
+                    w.physics->step(1.f/120);
+                    peak=std::max(peak,w.rag.selfPenetration());
+                }
+                std::cout<<"Ragdoll overlap peak "<<peak<<" settled "<<w.rag.selfPenetration()<<std::endl;
+                actor.clock+=.033f;
+                if(peak>.005f || w.rag.selfPenetration()>.002f)
+                    throw std::runtime_error("Ragdoll self-contact tolerance exceeded");
+                auto p=w.rag.center();
+                if(!(p.y>.04f && p.y<.64f)) throw std::runtime_error("Ragdoll did not settle");
+            }
+            if(frame==2) {
+                auto original=w.car;
+                w.stand({-3.17f,0,10.9f});
+                w.enterExit();
+                w.animateEntry(3.f);
+                if(!w.driving || w.car==original) throw std::runtime_error("Cannot switch to parked car");
+                w.enterExit();
+                w.animateEntry(3.f);
+                if(w.driving || w.boarding) throw std::runtime_error("Cannot leave parked car");
+                w.physics->remove(w.actorBody);
+                w.stand({.69f,0,8.2f});
+                w.enterExit();
+                auto totalMass=w.physics->massKg(w.car);
+                for(int i=0;i<14;i++) {
+                    auto binding=w.city->panel(w.car,City::Panel(i));
+                    if(!binding.body.value || !w.physics->load(binding.joint).attached)
+                        throw std::runtime_error("Missing panel before drive");
+                    totalMass+=w.physics->massKg(binding.body);
+                }
+                std::cout<<"Assembled mass "<<totalMass<<std::endl;
+                if(std::abs(totalMass-1460)>.02f) throw std::runtime_error("Panel mass counted twice");
+                float duration=w.seat.approachTime()+.64f;
+                for(int i=0;i<90;i++) {
+                    w.animateEntry(duration/90);
+                    w.physics->step(duration/90);
+                    w.city->processDamage(duration/90);
+                }
+                auto front=w.city->panel(w.car,w.seat.side<0?City::Panel::FrontLeftDoor:City::Panel::FrontRightDoor);
+                std::cout<<"Physical door angle "<<w.physics->hingeDegrees(front.joint)<<std::endl;
+                if(w.physics->hingeDegrees(front.joint)<40) throw std::runtime_error("Door hinge did not move");
+                actor.clock+=.033f;
+                if(!w.boarding || w.seat.door()<50) throw std::runtime_error("Door failed to open");
+            }
+            if(frame==3) {
+                for(int i=0;i<72;i++) {
+                    w.animateEntry(1.f/60);
+                    w.physics->step(1.f/60);
+                    w.city->processDamage();
+                }
+                if(!w.driving) throw std::runtime_error("Cannot enter sedan");
+                w.physics->drive(w.car,1,0,0);
+                for(int i=0;i<190;i++) {
+                    w.physics->step(1.f/60);
+                    w.street.resolve();
+                    w.city->processDamage();
+                }
+                actor.clock+=.033f;
+                actor.pos=w.physics->position(w.car)-Vec3{0,.65f,0};
+                std::cout<<"Drive x "<<actor.pos.x<<" z "<<actor.pos.z<<" broken "<<w.street.broken<<std::endl;
+                if(!(actor.pos.z<-6 && w.street.broken>0)) throw std::runtime_error("Sedan missed crates");
+            }
+            if(frame==4) {
+                w.physics->drive(w.car,0,0,1,1);
+                for(int i=0;i<150;i++) w.physics->step(1.f/60);
+                w.enterExit();
+                w.animateEntry(3.f);
+                if(w.driving || !w.physics->contains(w.actorBody)) throw std::runtime_error("Vehicle exit failed");
+                actor.clock+=.033f;
+                auto m=w.physics->transform(w.car);
+                angle=atan2f(-m.at(0,0),-m.at(2,0));
+            }
+            if(frame==5) {
+                w.city->breakPart(w.car,City::CarPart::Glass,4);
+                w.city->breakPart(w.car,City::CarPart::Door,0);
+                if(w.city->damage(w.car).lostWheels) throw std::runtime_error("Wheel lost after hitting crates");
+                for(int i=0;i<23;i++) w.physics->step(1.f/60);
+                actor.clock+=.033f;
+            }
+            if(frame==6) {
+                w.car=w.physics->sedan({-2.2f,0,24},0,20);
+                w.city->setPlayerCar(w.car);
+                auto wall=w.physics->box({-2.2f,1,16},{3.6f,2,.4f},{BodyMotion::Static});
+                std::array<bool,99> touched{};
+                for(int i=0;i<60;i++) {
+                    w.physics->step(1.f/60);
+                    for(auto& hit:w.physics->impacts()) {
+                        int n=hit.a==w.car?hit.nodeA:hit.b==w.car?hit.nodeB:-1;
+                        if(n>=0 && hit.speed>5) touched.at(n)=true;
+                    }
+                    w.city->processDamage(1.f/60);
+                }
+                w.physics->remove(wall);
+                auto damage=w.city->damage(w.car);
+                for(int i=0;i<14;i++) {
+                    auto panel=w.city->panel(w.car,City::Panel(i));
+                    if(!panel.body.value) continue;
+                    auto load=w.physics->load(panel.joint);
+                    if((i==1 || i==3 || i>=8) && !load.attached)
+                        throw std::runtime_error("Frontal impact broke remote fittings");
+                    if(i==2 && load.attached) throw std::runtime_error("Front bumper stayed attached");
+                    if(!load.attached) std::cout<<"Released "<<i<<" N "<<load.forceN<<" Nm "<<load.torqueNm<<" J "<<load.impactJ<<std::endl;
+                }
+                auto count=std::count(touched.begin(),touched.end(),true);
+                std::cout<<"Contact nodes "<<count<<", broken beams "<<damage.brokenBeams<<", torn patches "<<damage.tornPatches<<std::endl;
+                if(count<2) throw std::runtime_error("Missing per-node contacts");
+                if(!damage.brokenBeams || !damage.tornPatches) throw std::runtime_error("Missing frame or sheet failure");
+                std::cout<<"72 km/h: crush "<<damage.crushMetres<<" m, panels "<<damage.lostPanels
+                         <<", glass "<<damage.brokenGlass<<", wheels lost "<<damage.lostWheels<<std::endl;
+                if(damage.lostWheels || damage.crushMetres<.04f || !damage.lostPanels || !damage.brokenGlass)
+                    throw std::runtime_error("Crash damage or wheel retention failed");
+                actor.clock+=.033f;
+            }
+            BodyHandle poleForView{};
+            if(frame==7) {
+                auto pole=w.physics->ray({-6.46f,2,8},{-6.46f,2,10});
+                if(!pole || !w.physics->mounted(pole->body)) throw std::runtime_error("Missing street lamp");
+                w.car=w.physics->sedan({-7.03f,.14f,3},180,15);
+                w.city->setPlayerCar(w.car);
+                for(int i=0;i<120;i++) {
+                    if(i==20) w.physics->drive(w.car,0,0,1,1);
+                    w.physics->step(1.f/60);
+                    w.city->processDamage(1.f/60);
+                }
+                auto pos=w.physics->position(w.car);
+                std::cout<<"After pole impact car "<<pos.x<<", "<<pos.y<<", "<<pos.z<<std::endl;
+                poleForView=pole->body;
+                auto up=w.physics->transform(pole->body).at(1,1);
+                std::cout<<"Lamp up Y "<<up<<", mounted "<<w.physics->mounted(pole->body)<<std::endl;
+                if(w.physics->mounted(pole->body) || !(up<.65f)) throw std::runtime_error("Street lamp failed to fall");
+                actor.clock+=.033f;
+            }
+            w.frame(angle,height,distance,false);
+            if(frame==1) {
+                w.scene.camera.eye=w.scene.camera.target+Vec3{-2.15f,2.1f,-.79f};
+            }
+            if(frame>=5) {
+                auto m=w.physics->transform(w.car);
+                auto& view=w.scene.camera;
+                view.target=w.physics->position(w.car);
+                view.eye=view.target-Vec3{m.at(0,0),0,m.at(2,0)}*(frame==6?-3.3f:5.5f)-Vec3{m.at(0,2),0,m.at(2,2)}*3.2f+Vec3{0,1.9f,0};
+            }
+            if(frame==7) {
+                auto m=w.physics->transform(poleForView);
+                w.scene.camera.target=w.physics->position(poleForView)+Vec3{m.at(0,1),m.at(1,1),m.at(2,1)}*2.7f;
+                w.scene.camera.eye=w.scene.camera.target+Vec3{5.7f,2.35f,2.9f};
+            }
+            auto& cam=w.scene.camera;
+            auto boom=cam.eye-cam.target;
+            if(boom.dot(boom)<2.f) throw std::runtime_error("Physics camera too close");
+            return;
+        }
         dt=std::min(dt,.05f);
         auto key=[&](int k){ return input.isKeyPressed(k); };
         if(key(GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(glfwGetCurrentContext(),1);
@@ -577,6 +904,81 @@ public:
         distance=std::clamp(distance+dt*3*(key(GLFW_KEY_Q)-key(GLFW_KEY_E)),1.4f,6.f);
         auto& actor=world->player;
         Vec3 forward{-sinf(angle),0,-cosf(angle)},right{cosf(angle),0,-sinf(angle)};
+        if(!capture && !benchmark && reel==Reel::None) {
+            if(urban && key(GLFW_KEY_U) && !restoreHeld) {
+                if(world->physics->contains(world->actorBody)) world->physics->remove(world->actorBody);
+                world->city=std::make_unique<City>("",world->physics);
+                world->player.city=world->city.get();
+                world->boarding=0;
+                world->city->warm({.69f,0,8.2f});
+                world->driving=false;
+                world->steering=0;
+                world->stand({.69f,0,8.2f});
+                world->car=world->physics->sedan({2.38f,0,8.2f},0);
+                world->physics->drive(world->car,0,0,1,1);
+                world->city->setPlayerCar(world->car);
+                world->props.clear();
+                world->setupRoad();
+                close=false; angle=-.36f; height=1.28f;
+            }
+            restoreHeld=key(GLFW_KEY_U);
+            if(urban && key(GLFW_KEY_J) && !resetHeld) world->setupRoad();
+            resetHeld=key(GLFW_KEY_J);
+            if(key(GLFW_KEY_V) && !vehicleHeld) world->enterExit();
+            vehicleHeld=key(GLFW_KEY_V);
+            bool part=key(GLFW_KEY_K)||key(GLFW_KEY_L)||key(GLFW_KEY_O);
+            if(urban && part && !partHeld && !world->boarding) {
+                auto h=world->driving?world->car:world->city->nearestCar(actor.pos);
+                if(h.value) {
+                    auto m=world->physics->transform(h);
+                    auto d=actor.pos-world->physics->position(h);
+                    int side=world->driving?0:d.dot({m.at(0,0),0,m.at(2,0)})>0;
+                    int index=side+(key(GLFW_KEY_LEFT_SHIFT)?2:0);
+                    if(key(GLFW_KEY_K) && key(GLFW_KEY_LEFT_CONTROL)) index=key(GLFW_KEY_LEFT_SHIFT)?5:4;
+                    world->city->breakPart(h,key(GLFW_KEY_K)?City::CarPart::Glass:key(GLFW_KEY_L)?City::CarPart::Door:City::CarPart::Wheel,index);
+                }
+            }
+            partHeld=part;
+            if(world->boarding) {
+                close=false;
+                actor.clock+=dt;
+                world->animateEntry(dt);
+                world->frame(angle,height,distance,false);
+                return;
+            }
+            if(!world->driving && key(GLFW_KEY_H) && !ragHeld && actor.clock>0) {
+                if(world->rag.active()) world->stand(world->rag.center());
+                else world->fall(forward*85.f+Vec3{0,14,0});
+            }
+            ragHeld=key(GLFW_KEY_H);
+            if(world->driving || world->rag.active()) {
+                close=false;
+                actor.clock+=dt;
+                if(world->driving) {
+                    auto& sim=*world->physics;
+                    auto car=world->car;
+                    auto m=sim.transform(car);
+                    float speed=sim.velocity(car).dot({-m.at(0,2),-m.at(1,2),-m.at(2,2)});
+                    float gas=key(GLFW_KEY_W)-key(GLFW_KEY_S);
+                    float steer=(key(GLFW_KEY_D)-key(GLFW_KEY_A))/(1+.055f*fabsf(speed));
+                    world->steering+=std::clamp(steer-world->steering,-dt*3,dt*3);
+                    bool braking=gas*speed<-.55f;
+                    sim.drive(car,braking?0:gas,world->steering,braking?1:0,key(GLFW_KEY_SPACE));
+                    actor.pos=sim.position(car)-Vec3{0,.65f,0};
+                } else {
+                    actor.pos=world->rag.center();
+                    actor.pos.y=actor.ground(actor.pos.x,actor.pos.z);
+                    actor.velocity={};
+                }
+                world->frame(angle,height,distance,false);
+                return;
+            }
+            if(key(GLFW_KEY_B) && !boxHeld) world->toss(forward,false);
+            if(key(GLFW_KEY_T) && !ballHeld) world->toss(forward,true);
+            if(key(GLFW_KEY_X)) world->props.clear();
+            boxHeld=key(GLFW_KEY_B);
+            ballHeld=key(GLFW_KEY_T);
+        }
         Vec3 direction=forward*(key(GLFW_KEY_W)-key(GLFW_KEY_S))+right*(key(GLFW_KEY_D)-key(GLFW_KEY_A));
         if(direction.dot(direction)>0) {
             direction=direction.unit()*(key(GLFW_KEY_LEFT_SHIFT)?3.8f:1.48f);
@@ -719,6 +1121,12 @@ public:
         world->scene.renderScale=performance?.75f:1.f;
         world->scene.temporalAA=!capture && reel!=Reel::Probe;
         world->renderer.render(world->scene,w,h,world->player.clock);
+        if(physicsCheck) {
+            const char* names[]={"StartPhysics.ppm","Ragdoll.ppm","Boarding.ppm","Crash.ppm","Exit.ppm","Damage.ppm","Crush.ppm","Pole.ppm"};
+            saveFrame(names[frame],w,h);
+            if(++frame==8) glfwSetWindowShouldClose(window,1);
+            return;
+        }
         if(reel!=Reel::None) {
             std::vector<unsigned char> data(3*size_t(w)*h);
             glPixelStorei(GL_PACK_ALIGNMENT,1);
@@ -928,9 +1336,10 @@ int main(int argc,char** argv) try {
     Reel reel=city && mode=="--avenue-reel"?Reel::Avenue:mode=="--gear-reel"?Reel::Gear:mode=="--gait-reel"?Reel::Gait:mode=="--weather-reel"?Reel::Weather:mode=="--walk-reel"?Reel::Walk:mode=="--reel"?Reel::Showcase:
               !city && mode=="--pond-reel"?Reel::Pond:!city && mode=="--probe-reel"?Reel::Probe:Reel::None;
     Trail game(capture,benchmark,reel,portraitBench,longRun,city);
+    game.physicsCheck=city && mode=="--physics-check";
     game.performance=argc>2 && std::string_view(argv[2])=="--performance";
     bool movie=reel!=Reel::None;
-    Application app(game,movie?640:1152,movie?360:648,!capture && !benchmark && !movie);
+    Application app(game,movie?640:1152,movie?360:648,!capture && !benchmark && !movie && !game.physicsCheck);
     app.run();
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';

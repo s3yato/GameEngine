@@ -1,3 +1,4 @@
+#include "SceneBodies.hpp"
 #include <atlas/scene/Woodland.hpp>
 #include <atlas/graphics/Texture.hpp>
 #include <atlas/render/RayVolume.hpp>
@@ -37,6 +38,7 @@ struct Batch {
 }
 
 struct Forest::Data {
+    atlas::detail::SceneBodies bodies;
     std::filesystem::path folder;
     RayVolume rays{{-54,-5,-54},{54,22,54},.375f};
     detail::TrailBed bed;
@@ -573,13 +575,14 @@ struct Forest::Data {
                     tree.grow(root,h,r,[&](Vec3 p,float radius) { shadeBranch(p,radius); });
                 }
             }
+            bodies.mesh(stems);
             patch(stems,bark,37,x,z);
             patch(leaves,green,37,x,z);
         }
     }
 
     std::vector<std::unique_ptr<Mesh3D>> sheets;
-    explicit Data(const std::filesystem::path& textures):folder(textures) {
+    explicit Data(const std::filesystem::path& textures,std::shared_ptr<PhysicsWorld> physics):bodies(physics),folder(textures) {
         // Use the terrain lattice, including its diagonal. The boundary
         // lies inside the raised bank instead of spanning the downhill side.
         for(auto& basin:basins) {
@@ -725,6 +728,10 @@ struct Forest::Data {
                 add(gravel,pebbles,18);
                 add(twigs,Material3D{{1.14f,.85f,.61f},0,.88f,{},.31f,&wood},18);
             }
+            bodies.mesh(earth,.82f);
+            bodies.mesh(trees);
+            bodies.mesh(rocks,.67f);
+            bodies.mesh(heart);
             rays.addTriangles(trees.vertices,trees.indices,{.128f,.071f,.043f});
             rays.addTriangles(rocks.vertices,rocks.indices,{.123f,.148f,.091f});
             add(earth,dirt,64); add(trees,bark,61); add(rocks,rock,48);
@@ -797,8 +804,8 @@ struct Forest::Data {
     }
 };
 
-Forest::Forest(const std::filesystem::path& textures)
-    :data(std::make_unique<Data>(textures)),solid(data->solid) {}
+Forest::Forest(const std::filesystem::path& textures,std::shared_ptr<PhysicsWorld> physics)
+    :data(std::make_unique<Data>(textures,physics)),solid(data->solid) {}
 Forest::~Forest()=default;
 void Forest::submit(Scene3D& scene,Vec3 observer) const {
     data->submit(scene,observer);

@@ -1,4 +1,5 @@
 #include <atlas/Window.hpp>
+#include <atlas/physics/PhysicsProps.hpp>
 #include <atlas/graphics/Texture.hpp>
 #include <atlas/GLFWContext.hpp>
 #include <atlas/render/Renderer3D.hpp>
@@ -14,6 +15,23 @@ int main() {
     if(!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) return 1;
     Renderer3D renderer;
     auto box=Mesh3D::cube();
+    {
+        Vertex3D vertices[]={{{1,1,1},{}},{{3,1,1},{}},{{1,3,3},{}}};
+        unsigned indices[]={0,1,2};
+        Mesh3D mesh(vertices,indices);
+        auto world=std::make_shared<PhysicsWorld>();
+        PhysicsProps props(world);
+        auto id=props.fit(mesh,{0,4,0},{},{},2);
+        Scene3D sample;
+        props.submit(sample);
+        auto& m=sample.objects.at(0).model;
+        auto hit=world->ray({0,9,0},{0,0,0});
+        if(m.at(0,0)!=2 || m.at(0,3)!=-4 || m.at(1,3)!=0 || !hit ||
+           hit->body!=id || std::abs(hit->point.y-6)>.001f)
+            throw std::runtime_error("Fitted mesh and collision bounds disagree");
+        props.clear();
+        if(world->contains(id)) throw std::runtime_error("Orphaned prop");
+    }
     Scene3D scene;
     scene.camera={{0,0,2},{0,0,0},{0,1,0},42};
     scene.sunDirection={1,.4f,1};

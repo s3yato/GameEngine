@@ -10,6 +10,12 @@ Mesh3D::Mesh3D(std::span<const Vertex3D> vertices, std::span<const unsigned> ind
     for (unsigned i : indices)
         if (i >= vertices.size()) throw std::out_of_range("Mesh index");
     vertexCount=vertices.size();
+    low=high=vertices[indices.front()].position;
+    for(auto i:indices) {
+        auto p=vertices[i].position;
+        low={std::min(low.x,p.x),std::min(low.y,p.y),std::min(low.z,p.z)};
+        high={std::max(high.x,p.x),std::max(high.y,p.y),std::max(high.z,p.z)};
+    }
     std::vector<unsigned> grouped;
     if(layout==Layout::Spatial && indices.size()>=3072) {
         grouped=partition(vertices,indices);
@@ -89,6 +95,16 @@ void Mesh3D::setHairFrames(std::span<const HairFrame> frames) {
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3,4,GL_FLOAT,GL_FALSE,sizeof(HairFrame),nullptr);
     glBindVertexArray(0);
+}
+void Mesh3D::updateIndices(std::span<const unsigned> indices) {
+    if(indices.size()%3) throw std::invalid_argument("Incomplete triangle");
+    for(auto i:indices) if(i>=vertexCount) throw std::invalid_argument("Invalid vertex");
+    clusters.clear();
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,buffers[1]);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size_bytes(),indices.data(),GL_STREAM_DRAW);
+    glBindVertexArray(0);
+    count=indices.size();
 }
 void Mesh3D::updateVertices(std::span<const Vertex3D> vertices) {
     if(vertices.size()!=vertexCount) throw std::invalid_argument("Mesh vertex count changed");

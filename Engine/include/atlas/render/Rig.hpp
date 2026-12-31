@@ -12,6 +12,7 @@ struct Pose {
     Vec3 clothForce{}; // local acceleration from wind and body inertia
     std::unordered_map<std::string,Matrix4> joints;
     std::unordered_map<std::string,float> expressions;
+    std::unordered_map<std::string,Matrix4> physicsPose; // absolute bind-to-model overrides
 };
 
 class Rig {

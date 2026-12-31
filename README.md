@@ -30,6 +30,10 @@ ctest --test-dir build --output-on-failure
 
 Walk with **WASD**, hold **Shift** to run, drag with the **right mouse button** to orbit, and press **C** for the portrait camera. **R** toggles rain and **I** toggles indirect lighting. Run `./build/Sandbox/Trail --city` for the district.
 
+Run `./build/Sandbox/PhysicsPlayground` to throw balls at a stack of blocks with **Space** and rebuild it with **R**. In Trail and the city, **B** throws a box, **T** throws a ball and **X** clears thrown objects. The [physics project template](Engine/Physics.md) uses bundled [Jolt Physics 5.3.0](Engine/vendor/Jolt-LICENSE.txt).
+
+In the city, press **V** near a parked or slow-moving car to drive. **K**, **L** and **O** break glass or detach a door or wheel. Hold **Left Shift** for rear parts. Use **WASD** and **Space** for the handbrake. Stop and press **V** to exit. **H** toggles the ragdoll on foot, **J** rebuilds the crates and **U** resets the car and character.
+
 Without Assimp, CMake omits Trail and Portrait. Use `./build/Sandbox/Sandbox3D` for the procedural scene. Keep the source tree available at runtime for shaders and assets.
 
 ## Code map
@@ -46,7 +50,7 @@ Without Assimp, CMake omits Trail and Portrait. Use `./build/Sandbox/Sandbox3D` 
 
 ## Use the library
 
-Link `Atlas::Engine` from CMake or use the [project generator](Engine/README.md). To compile the library without the sample applications, configure with `-DATLAS_BUILD_EXAMPLES=OFF`. The six default tests run without a graphics context. Use `-DATLAS_GPU_TESTS=ON` for additional tests in a desktop OpenGL session.
+Link `Atlas::Engine` from CMake or use the [project generator](Engine/README.md). To compile the library without the sample applications, configure with `-DATLAS_BUILD_EXAMPLES=OFF`. The seven default tests run without a graphics context. Use `-DATLAS_GPU_TESTS=ON` for additional tests in a desktop OpenGL session.
 
 ## Scope and credits
 

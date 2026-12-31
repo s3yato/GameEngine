@@ -1,4 +1,5 @@
 #pragma once
+#include <atlas/physics/PhysicsWorld.hpp>
 #include <atlas/render/Renderer3D.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -53,7 +54,7 @@ class Forest {
     struct Data;
     std::unique_ptr<Data> data;
 public:
-    explicit Forest(const std::filesystem::path& textureDirectory);
+    explicit Forest(const std::filesystem::path& textureDirectory,std::shared_ptr<PhysicsWorld> physics = {});
     ~Forest();
     Forest(const Forest&)=delete;
     Forest& operator=(const Forest&)=delete;

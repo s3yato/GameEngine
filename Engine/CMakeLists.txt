@@ -76,3 +76,7 @@ if(TARGET assimp::assimp)
     target_link_libraries(TinyEngine PRIVATE assimp::assimp)
     target_compile_definitions(TinyEngine PUBLIC ATLAS_HAS_ASSIMP)
 endif()
+
+add_subdirectory(vendor)
+target_link_libraries(TinyEngine PRIVATE Jolt)
+target_sources(TinyEngine PRIVATE src/physics/PhysicsWorld.cpp)

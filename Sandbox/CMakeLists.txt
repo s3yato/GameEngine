@@ -30,3 +30,6 @@ if(TARGET assimp::assimp)
     target_link_libraries(Trail PRIVATE TinyEngine)
     target_compile_definitions(Trail PRIVATE FOREST_DIR="${PROJECT_SOURCE_DIR}/Assets/Forest/" PLAYER_MODEL="${PROJECT_SOURCE_DIR}/Assets/Player/Ranger.glb")
 endif()
+
+add_executable(PhysicsPlayground ../Engine/starter/physics.cpp)
+target_link_libraries(PhysicsPlayground PRIVATE Atlas::Engine)

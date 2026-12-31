@@ -1,4 +1,5 @@
 #pragma once
+#include <atlas/physics/PhysicsWorld.hpp>
 #include <atlas/render/Renderer3D.hpp>
 #include <string>
 
@@ -9,8 +10,23 @@ class CityDistrict {
     std::unique_ptr<Impl> data;
 public:
     struct Stats { size_t resident, arrivals, evictions; };
-    explicit CityDistrict(const std::string& textureDirectory = {});
+    explicit CityDistrict(const std::string& textureDirectory = {},std::shared_ptr<PhysicsWorld> physics = {});
     ~CityDistrict();
+    enum class CarPart { Glass,Door,Wheel };
+    enum class Panel { Hood,Trunk,FrontBumper,RearBumper,LeftMirror,RightMirror,
+        LeftHeadlamp,RightHeadlamp,LeftTailLamp,RightTailLamp,FrontLeftDoor,FrontRightDoor,RearLeftDoor,RearRightDoor };
+    struct PanelBinding { BodyHandle body; JointHandle joint; };
+    PanelBinding panel(BodyHandle car,Panel) const;
+    BodyHandle nearestCar(Vec3 position,float range=3.6f);
+    void selectCar(BodyHandle);
+    bool hasFrontDoor(BodyHandle,float side) const;
+    void openDoor(float side,float degrees);
+    void breakPart(BodyHandle,CarPart,unsigned index);
+    struct Damage { float crushMetres=0; unsigned lostPanels=0,lostWheels=0,brokenGlass=0,brokenBeams=0,tornPatches=0; };
+    Damage damage(BodyHandle) const;
+    void processDamage(float seconds=1.f/60);
+    void setPlayerCar(BodyHandle car);
+    bool isTraffic(BodyHandle body) const;
     void warm(Vec3 position);
     Stats stats() const;
     bool loaded(Vec3 position) const;

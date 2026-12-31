@@ -20,6 +20,7 @@ class Mesh3D {
     unsigned vao{}, buffers[6]{}, generation{};
     int count{};
     size_t vertexCount{};
+    Vec3 low{},high{};
     struct Cluster { Vec3 center,half; int first,length; };
     static constexpr int grid=4;
     std::vector<Cluster> clusters;
@@ -28,6 +29,9 @@ public:
     enum class Layout { Ordered, Spatial };
     Mesh3D(std::span<const Vertex3D>, std::span<const unsigned>, Layout=Layout::Ordered);
     ~Mesh3D();
+    // Bounds of the original mesh, independent of animated vertex updates.
+    Vec3 localCenter() const { return (low+high)*.5f; }
+    Vec3 localSize() const { return high-low; }
     Mesh3D(const Mesh3D&) = delete;
     Mesh3D& operator=(const Mesh3D&) = delete;
     void draw() const;
@@ -43,6 +47,7 @@ public:
     void setHairFrames(std::span<const HairFrame> frames);
     void setFiberOffsets(std::span<const Vec3> offsets);
     unsigned vertexGeneration() const { return generation; }
+    void updateIndices(std::span<const unsigned> indices);
     void updateVertices(std::span<const Vertex3D> vertices);
 #ifdef ATLAS_HAS_ASSIMP
     static Mesh3D loadStatic(const char* path, bool flipV = false);

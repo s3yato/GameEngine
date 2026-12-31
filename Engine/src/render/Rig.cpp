@@ -638,6 +638,10 @@ float Rig::maxLockOffset() const {
 void Rig::evaluate(const Pose& pose) {
     for(auto& j:data->joints) {
         j.delta=j.parent<0?M::identity():data->joints[j.parent].delta;
+        if(auto it=pose.physicsPose.find(j.name);it!=pose.physicsPose.end()) {
+            j.delta=it->second;
+            continue;
+        }
         auto found=pose.joints.find(j.name);
         if(found==pose.joints.end()) continue;
         Vec3 p=transform(j.bind,{},1);

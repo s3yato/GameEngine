@@ -1,3 +1,9 @@
+#include <atlas/physics/CrushFrame.hpp>
+#include "SceneBodies.hpp"
+#include <atlas/physics/PhysicsProps.hpp>
+#include <map>
+#include <unordered_map>
+#include <set>
 #include <atlas/scene/CityDistrict.hpp>
 #include <atlas/scene/WorldStream.hpp>
 #include <atlas/graphics/Texture.hpp>
@@ -81,11 +87,13 @@ struct CityDistrict::Impl {
     Maps asphalt,paving,brick,plaster,lime,terrazzo,palmSkin;
     Texture fronds=frondMap(),broad=broadLeaves();
     Texture panorama{std::string(ATLAS_URBAN_DIR)+"/industrial_sunset_puresky_4k.hdr"};
-    enum Surface { Road,Walk,Stucco,Coral,Glass,Trim,Steel,Amber,Blue,Red,Bark,Leaf,Paint,Tyre,Chrome,Window,Canvas,Hydrant,Frond,Peach,Ice,Orchid,Marble,Gold,Rose,Mint,Trunk,Ocean,Pearl,WhiteLED,FrontSpokes,RearSpokes,Glazing,Crown,Count };
+    enum Surface { Road,Walk,Stucco,Coral,Glass,Trim,Steel,Amber,Blue,Red,Bark,Leaf,Paint,Tyre,Chrome,Window,Canvas,Hydrant,Frond,Peach,Ice,Orchid,Marble,Gold,Rose,Mint,Trunk,Ocean,Pearl,WhiteLED,FrontSpokes,RearSpokes,Glazing,Crown,Wheels,Count=Wheels+16 };
     struct Block { Vec3 center,half; };
     struct Parking { Vec3 pos; bool reverse; Surface paint; int style; };
+    struct Fixture {Vec3 base;float sign;int type;BodyHandle body{};};
     struct Data {
         std::array<Batch,Count> batches;
+        std::vector<Fixture> fixtures;
         std::vector<Block> blocks;
         std::vector<PointLight> lights;
         std::vector<LineLight> strips;
@@ -203,6 +211,12 @@ struct CityDistrict::Impl {
             }
         }
         void wheel(Vec3 hub,float s) {
+            int index=(hub.z<0?0:2)+(s>0);
+            auto exchange=[&] {
+                int slot=Wheels+index*4;
+                for(auto m:{Tyre,Chrome,Steel,Hydrant}) std::swap(batches[m],batches[slot++]);
+            };
+            exchange();
             Vec3 out{s,0,0};
             tube(Tyre,hub-out*.208f,hub,.327f,.327f,24);
             Vec3 inside=hub-out*.208f;
@@ -232,7 +246,7 @@ struct CityDistrict::Impl {
             ring(Steel,.039f,.145f,-.03f);
             ring(Chrome,0,.049f,.017f);
             tube(Chrome,hub-out*.041f,hub+out*.011f,.19f,.197f,24);
-            auto rotary=hub.z<0?FrontSpokes:RearSpokes;
+            auto rotary=Chrome;
             int pairs=coarse?5:7;
             for(int k=0;k<pairs;k++) {
                 float t=k*6.283185f/pairs;
@@ -256,6 +270,7 @@ struct CityDistrict::Impl {
                 });
                 box(Hydrant,hub+Vec3{0,.023f,.115f}-out*.019f,{.025f,.125f,.053f});
             }
+            exchange();
         }
         void park(Vec3 p,bool reverse,Surface paint,int style) {
             parked.push_back({origin+p,reverse,paint,style});
@@ -458,6 +473,33 @@ struct CityDistrict::Impl {
                 }
             }
             // Continuous glazing. The same rail curves locate the pillars.
+            // The footwell stays clear of the seat and dashboard.
+            box(Tyre,{0,belt-.147f,-.946f},{1.56f,.214f,.41f});
+            for(float x:{-.384f,.384f}) {
+                box(Tyre,{x,.372f,-.112f},{.512f,.142f,.51f});
+                if(!open) {
+                    box(Tyre,{x,.755f,.205f},{.486f,.644f,.143f});
+                    for(float u:{-.081f,.081f})
+                        tube(Steel,{x+u,1.06f,.205f},{x+u,1.18f,.223f},.011f,.011f);
+                    tube(Tyre,{x-.126f,1.19f,.223f},{x+.126f,1.19f,.223f},.102f,.102f,12);
+                }
+                if(!coarse) for(float u:{-.217f,.217f})
+                    tube(Tyre,{x+u,.463f,.087f},{x+u,1.029f,.166f},.061f,.042f);
+            }
+            if(!open) {
+                box(Tyre,{0,.438f,.771f},{1.46f,.19f,.51f});
+                box(Tyre,{0,.732f,1.023f},{1.46f,.61f,.142f});
+            }
+            if(!coarse) {
+                Vec3 hub{-.384f,.867f,-.555f};
+                tube(Tyre,{-.384f,.68f,-.85f},hub,.041f,.063f);
+                auto rim=[&](int i) {
+                    float a=i*.26179939f;
+                    return hub+Vec3{.179f*cosf(a),.164f*sinf(a),-.069f*sinf(a)};
+                };
+                for(int i=0;i<24;i++) tube(Tyre,rim(i),rim(i+1),.018f,.018f);
+                for(int i:{0,12,18}) tube(Steel,hub,rim(i),.028f,.014f);
+            }
             auto rail=[&](float t,float h) {
                 float z=std::lerp(std::lerp(-1.16f,-.35f,h),std::lerp(tail,back,h),t);
                 float y=std::lerp(level(z),roof-.071f+.022f*sinf(t*3.141593f),h);
@@ -487,7 +529,7 @@ struct CityDistrict::Impl {
                 patch(Glazing,24,7,{0,1,1},[&](float u,float v){return screen(u*2-1,v,1);});
                 patch(Paint,24,14,{0,1,0},[&](float u,float v){return screen(u*2-1,1,v);});
             } else {
-                box(Tyre,{0,belt-.088f,-.228f},{1.76f,.164f,1.86f});
+                box(Tyre,{0,belt-.088f,.545f},{1.55f,.164f,.29f});
                 for(float s:{-1.f,1.f}) {
                     patch(Paint,18,18,{0,1,0},[&](float u,float v) {
                         float z=.694f+1.13f*v;
@@ -610,18 +652,7 @@ struct CityDistrict::Impl {
         void streetCorner(Vec3 corner,float i,float j) {
             Vec3 up{0,1,0},along{i,0,0},side{0,0,j};
             Vec3 hydrant=corner-along*.66f-side*3.1f+up*.136f;
-            Vec3 top=hydrant+up*.627f;
-            tube(Hydrant,hydrant,top,.131f,.123f,12);
-            tube(Hydrant,top,top+up*.106f,.149f,.051f,12);
-            tube(Steel,top+up*.106f,top+up*.145f,.039f,.039f,6);
-            for(float h:{.052f,.56f,.62f})
-                tube(Hydrant,hydrant+up*h,hydrant+up*(h+.034f),.153f,.153f,12);
-            for(float sign:{-1.f,1.f}) {
-                auto p=hydrant+up*.41f;
-                tube(Hydrant,p,p+side*(sign*.18f),.078f,.069f);
-                tube(Steel,p+side*(sign*.18f),p+side*(sign*.207f),.081f,.081f);
-            }
-            blocks.push_back({origin+hydrant+up*.38f,{.15f,.38f,.19f}});
+            fixtures.push_back({origin+hydrant,1,2});
             // Cast curb stones, storm drain, expansion joints and tree pit.
             for(int k=0;k<2;k++) {
                 auto a=k?side:along,b=k?along:side;
@@ -982,6 +1013,44 @@ struct CityDistrict::Impl {
             strips.push_back({origin+base,origin+base+up*length,wash*.78f,.36f,12});
             lights.push_back({origin+front+out*1.72f+up*2.27f,{6.8f,3.94f,2.15f}});
         }
+        void fixture(int type) {
+            if(type==2) {
+                Vec3 hydrant{},up{0,1,0},side{0,0,1};
+                Vec3 top=hydrant+up*.627f;
+                tube(Hydrant,hydrant,top,.131f,.123f,12);
+                tube(Hydrant,top,top+up*.106f,.149f,.051f,12);
+                tube(Steel,top+up*.106f,top+up*.145f,.039f,.039f,6);
+                for(float h:{.052f,.56f,.62f})
+                    tube(Hydrant,hydrant+up*h,hydrant+up*(h+.034f),.153f,.153f,12);
+                for(float sign:{-1.f,1.f}) {
+                    auto p=hydrant+up*.41f;
+                    tube(Hydrant,p,p+side*(sign*.18f),.078f,.069f);
+                    tube(Steel,p+side*(sign*.18f),p+side*(sign*.207f),.081f,.081f);
+                }
+                return;
+            }
+            float i=1,j=1;
+            Vec3 post{};
+            if(type==0) {
+                tube(Steel,post,post+Vec3{0,6,0},.098f,.054f);
+                tube(Steel,post+Vec3{0,6,0},post+Vec3{2*i,6.42f,0},.062f,.054f);
+                box(Steel,post+Vec3{2*i,6.42f,0},{1.06f,.135f,.39f});
+                box(Amber,post+Vec3{2*i,6.32f,0},{.98f,.078f,.36f});
+            } else {
+                Vec3 pole{};
+                tube(Steel,pole,pole+Vec3{0,5.64f,0},.123f,.083f);
+                tube(Steel,pole+Vec3{0,5.56f,0},pole+Vec3{5.7f*i,5.56f,0},.083f,.058f);
+                for(float span:{3.36f,5.42f}) {
+                    Vec3 lamp=pole+Vec3{span*i,5.14f,0};
+                    box(Steel,lamp,{.436f,1.08f,.31f});
+                    for(int k=-1;k<=1;k++) {
+                        Vec3 bulb=lamp+Vec3{0,k*.327f,-.161f*j};
+                        tube(k==1?Red:Tyre,bulb,bulb+Vec3{0,0,-.045f*j},.132f,0,14);
+                        box(Steel,bulb+Vec3{0,.137f,-.076f*j},{.29f,.024f,.19f});
+                    }
+                }
+            }
+        }
         Data()=default;
         explicit Data(Cell key) {
             origin={48.f*key.x,0,48.f*key.z};
@@ -1037,29 +1106,8 @@ struct CityDistrict::Impl {
                     frontage({x+6.94f*i,0,z},{i,0,0},brand);
                     frontage({x,0,z+6.94f*j},{0,0,j},(brand+3)%7);
                 }
-                Vec3 post{24+17.54f*i,0,24+14.76f*j};
-                tube(Steel,post,post+Vec3{0,6,0},.098f,.054f);
-                tube(Steel,post+Vec3{0,6,0},post+Vec3{2*i,6.42f,0},.062f,.054f);
-                box(Steel,post+Vec3{2*i,6.42f,0},{1.06f,.135f,.39f});
-                box(Amber,post+Vec3{2*i,6.32f,0},{.98f,.078f,.36f});
-                blocks.push_back({origin+post+Vec3{0,3,0},{.12f,3,.12f}});
-                lights.push_back({origin+post+Vec3{2*i,6.2f,0},{43,25,11}});
-                // Overhead signals face traffic entering the junction.
-                if(i==j) {
-                    Vec3 pole{24+17.58f*i,0,24+17.55f*j};
-                    tube(Steel,pole,pole+Vec3{0,5.64f,0},.123f,.083f);
-                    tube(Steel,pole+Vec3{0,5.56f,0},pole+Vec3{5.7f*i,5.56f,0},.083f,.058f);
-                    blocks.push_back({origin+pole+Vec3{0,2.85f,0},{.14f,2.85f,.14f}});
-                    for(float span:{3.36f,5.42f}) {
-                        Vec3 lamp=pole+Vec3{span*i,5.14f,0};
-                        box(Steel,lamp,{.436f,1.08f,.31f});
-                        for(int k=-1;k<=1;k++) {
-                            Vec3 bulb=lamp+Vec3{0,k*.327f,-.161f*j};
-                            tube(k==1?Red:Tyre,bulb,bulb+Vec3{0,0,-.045f*j},.132f,0,14);
-                            box(Steel,bulb+Vec3{0,.137f,-.076f*j},{.29f,.024f,.19f});
-                        }
-                    }
-                }
+                fixtures.push_back({origin+Vec3{24+17.54f*i,.136f,24+14.76f*j},i,0});
+                if(i==j) fixtures.push_back({origin+Vec3{24+17.58f*i,.136f,24+17.55f*j},i,1});
                 palm({24+17.04f*i,0,24+8.23f*j},6.52f+.22f*(rng()%17),rng()%24);
                 palm({24+9.42f*i,0,24+17.1f*j},6.12f+.21f*(rng()%16),rng()%24);
                 if(promenade) {
@@ -1077,14 +1125,37 @@ struct CityDistrict::Impl {
     struct Resident {
         std::array<std::unique_ptr<Mesh3D>,Count> mesh;
         std::array<Block,Count> bounds{};
+        std::vector<Fixture> fixtures;
         std::vector<Block> blocks;
         std::vector<PointLight> lights;
         std::vector<LineLight> strips;
         std::vector<Parking> parked;
-        explicit Resident(Data&& d):blocks(std::move(d.blocks)),lights(std::move(d.lights)),strips(std::move(d.strips)),parked(std::move(d.parked)) {
+        detail::SceneBodies bodies;
+        explicit Resident(Data&& d,std::shared_ptr<PhysicsWorld> physics={}):fixtures(std::move(d.fixtures)),blocks(std::move(d.blocks)),lights(std::move(d.lights)),strips(std::move(d.strips)),parked(std::move(d.parked)),bodies(physics) {
+            if(physics) for(auto& car:parked) {
+                float h=car.style==2?.846f:car.style==1?.65f:.737f;
+                bodies.box(car.pos+Vec3{0,h,0},{1.932f,2*h,4.54f});
+            }
+            if(physics) for(auto& f:fixtures) {
+                float i=f.sign;
+                std::vector<BoxPart> parts;
+                if(f.type==2) {
+                    parts={{{0,.38f,0},{.145f,.38f,.154f}}};
+                } else if(f.type==1) {
+                    parts={{{0,2.82f,0},{.119f,2.82f,.119f}},{{2.85f*i,5.56f,0},{2.85f,.082f,.082f}}};
+                    for(float span:{3.36f,5.42f}) parts.push_back({{span*i,5.14f,0},{.22f,.54f,.16f}});
+                } else {
+                    parts={{{0,3,0},{.098f,3,.098f}},{{i,6.21f,0},{1,.14f,.07f}},{{2*i,6.4f,0},{.53f,.11f,.195f}}};
+                }
+                f.body=physics->breakaway(f.base,parts,f.type==2?56:f.type?168:92,f.type==2?1150:f.type?4200:1750);
+                bodies.ids.push_back(f.body);
+            }
             for(int i=0;i<Count;i++) {
                 auto& b=d.batches[i];
                 if(b.indices.empty()) continue;
+                // Keep hard surfaces, including kerbs, shopfronts and street furniture.
+                if(i!=Leaf && i!=Frond && i!=Crown)
+                    bodies.mesh(b,i==Road?.85f:.62f);
                 Vec3 lo=b.vertices.front().position,hi=lo;
                 for(auto& v:b.vertices) for(auto a:{&Vec3::x,&Vec3::y,&Vec3::z}) {
                     lo.*a=std::min(lo.*a,v.position.*a);
@@ -1099,11 +1170,66 @@ struct CityDistrict::Impl {
 #ifdef ATLAS_HAS_ASSIMP
     Promenade promenade;
 #endif
+    detail::SceneBodies moving;
     WorldStream<Data,Resident> stream{48,3,[](Cell key){return Data(key);},
-        [](Cell,Data&& data){return Resident(std::move(data));}};
+        [this](Cell,Data&& data){return Resident(std::move(data),moving.world);}};
     std::array<Material3D,Count> mat{};
     struct Vehicle { Vec3 pos; float speed,dir; bool initialized=false; float roll=0; };
     std::array<Vehicle,6> traffic{};
+    std::array<std::shared_ptr<CrushFrame>,6> frames{};
+    BodyHandle playerCar{};
+    #include "VehicleBody.inl"
+    std::map<uint64_t,std::unique_ptr<Coach>> cars;
+    std::set<std::pair<float,float>> vacated;
+    std::unique_ptr<PhysicsProps> debris;
+    void adopt(BodyHandle h,int style,Material3D paint,std::shared_ptr<CrushFrame> frame={}) {
+        auto& world=*moving.world;
+        if(!debris) debris=std::make_unique<PhysicsProps>(moving.world,8500000);
+        if(cars.contains(h.value)) return;
+        auto& car=cars[h.value];
+        car=std::make_unique<Coach>(h,style,paint);
+        if(frame) car->frame=std::move(frame);
+        car->install(world);
+        world.fitCarNodes(h,car->frame,style,car->mass);
+    }
+    void takeTraffic(int lane) {
+        auto h=moving.ids.at(lane);
+        auto color=mat[lane%3==1?Ocean:Paint];
+        if(lane%3==2) color.color={.027f,.069f,.145f};
+        adopt(h,lane%3,color,std::move(frames[lane]));
+        moving.world->drive(h,0,0,1,1);
+        moving.ids[lane]={};
+    }
+    void clearCars() {
+        if(debris) debris->clear();
+        for(auto& [key,c]:cars) {
+            c->removeParts(*moving.world);
+            if(moving.world->contains(c->id)) moving.world->remove(c->id);
+        }
+        cars.clear();
+        vacated.clear();
+    }
+    ~Impl(){ clearCars(); }
+    std::array<float,6> streets{};
+    void drawCar(Scene3D& s,BodyHandle id,Vec3 p,int lane,bool reset) {
+        auto& world=*moving.world;
+        auto model=world.transform(id)*Matrix4::translation(0,-.65f,0);
+        auto d=world.position(id)-p;
+        auto& mesh=(d.dot(d)>28*28?distantFleet:fleet)[lane%3]->mesh;
+        for(int i=0;i<Count;i++) if(mesh[i]) {
+            auto m=mat[i];
+            if(i==Paint && lane%3==1) m=mat[Ocean];
+            if(i==Paint && lane%3==2) m.color={.027f,.069f,.145f};
+            auto t=model;
+            if(i>=Wheels) {
+                int k=(i-Wheels)/4;
+                t=world.wheel(id,k)*Matrix4::translation(k%2?-.858f:.858f,-.327f,k<2?1.41f:-1.41f);
+            }
+            s.objects.push_back({*mesh[i],t,m,d.dot(d)<34*34});
+            s.objects.back().motionId=reset?0u:unsigned(10000+lane*Count+i);
+        }
+    }
+    std::array<std::unique_ptr<Resident>,3> furniture;
     std::array<std::unique_ptr<Resident>,3> fleet,distantFleet;
     explicit Impl(const std::string& root)
         :asphalt(root,"worn_asphalt","2k"),paving(root,"concrete_pavement_03","2k"),
@@ -1111,6 +1237,9 @@ struct CityDistrict::Impl {
          lime(root,"white_plaster_02","1k"),terrazzo(root,"terrazzo_tiles","1k"),
          palmSkin(root,"palm_bark","1k") {
         for(int i=0;i<3;i++) {
+            Data fixture;
+            fixture.fixture(i);
+            furniture[i]=std::make_unique<Resident>(std::move(fixture));
             Data model;
             model.coachwork(i);
             fleet[i]=std::make_unique<Resident>(std::move(model));
@@ -1176,6 +1305,10 @@ struct CityDistrict::Impl {
         mat[Tyre]={{.021f,.02f,.02f},0,.84f};
         mat[Chrome]={{.49f,.52f,.54f},.64f,.28f};
         mat[FrontSpokes]=mat[RearSpokes]=mat[Chrome];
+        for(int i=0;i<4;i++) {
+            int slot=Wheels+i*4;
+            for(auto m:{Tyre,Chrome,Steel,Hydrant}) mat[slot++]=mat[m];
+        }
         mat[Glazing]={{.019f,.027f,.035f},.12f,.098f};
         mat[Glazing].finish=Finish3D::VehicleGlass;
         mat[Window]={{.024f,.041f,.058f},.41f,.14f};
@@ -1185,11 +1318,31 @@ struct CityDistrict::Impl {
         return .136f*rise(x)*rise(z);
     }
     template<class F> void nearby(Vec3 p,F fn) const {
+        for(auto& [key,c]:cars) if(moving.world->contains(c->id)) {
+            auto m=moving.world->transform(c->id);
+            auto extent=[&](int i){return .94f*fabsf(m.at(i,0))+2.22f*fabsf(m.at(i,2));};
+            fn(Block{moving.world->position(c->id),{extent(0),.74f,extent(2)}});
+        }
         for(auto& car:traffic) if(car.initialized)
             fn(Block{car.pos+Vec3{0,.65f,0},{2.26f,.65f,.94f}});
         for(auto& [key,cell]:stream.cells())
-            if(fabsf(key.x*48+24-p.x)<34 && fabsf(key.z*48+24-p.z)<34)
-                for(auto& b:cell.blocks) fn(b);
+            if(fabsf(key.x*48+24-p.x)<34 && fabsf(key.z*48+24-p.z)<34) {
+                for(auto& f:cell.fixtures) {
+                    if(f.type==2) {
+                        auto pos=f.body.value?moving.world->position(f.body):f.base;
+                        fn(Block{pos+Vec3{0,.38f,0},{.15f,.38f,.19f}});
+                    } else if(!f.body.value || moving.world->mounted(f.body)) fn(Block{f.base+Vec3{0,3,0},{.12f,3,.12f}});
+                    else {
+                        auto m=moving.world->transform(f.body);
+                        Vec3 axis{m.at(0,1),m.at(1,1),m.at(2,1)};
+                        for(float t=.12f;t<5.9f;t+=.24f) fn(Block{moving.world->position(f.body)+axis*t,{.12f,.12f,.12f}});
+                    }
+                }
+                for(auto& b:cell.blocks) {
+                    if(b.half.z==2.27f && vacated.contains({b.center.x,b.center.z})) continue;
+                    fn(b);
+                }
+            }
     }
     void collide(Vec3& p,Vec3& speed) const {
         nearby(p,[&](const Block& b) {
@@ -1204,6 +1357,8 @@ struct CityDistrict::Impl {
     float camera(Vec3 focus,Vec3 delta) const {
         float fraction=1;
         nearby(focus,[&](const Block& b){
+            auto q0=focus-b.center;
+            if(fabsf(q0.x)<=b.half.x+.16f && fabsf(q0.y)<=b.half.y+.16f && fabsf(q0.z)<=b.half.z+.16f) return;
             float enter=0,exit=fraction;
             for(auto axis:{&Vec3::x,&Vec3::y,&Vec3::z}) {
                 float d=delta.*axis,q=b.center.*axis-focus.*axis,r=b.half.*axis+.16f;
@@ -1215,9 +1370,30 @@ struct CityDistrict::Impl {
         });
         return fraction;
     }
+    static Vec3 parkColor(int seed) {
+                        static constexpr Vec3 paint[]={{.166f,.021f,.017f},{.025f,.033f,.046f},
+                            {.29f,.32f,.34f},{.093f,.158f,.182f},{.024f,.062f,.109f},
+                            {.35f,.29f,.221f},{.69f,.67f,.59f},{.064f,.14f,.102f}};
+        return paint[(seed/7)%8];
+    }
     void submit(Scene3D& s,Vec3 p,float dt) {
         if(s.citySkyline && !s.skyPanorama) s.skyPanorama=&panorama;
         stream.update(p.x,p.z);
+        // Retire abandoned dynamic vehicles before their supporting cells unload.
+        std::erase_if(cars,[&](auto& entry) {
+            auto& c=*entry.second;
+            if(c.id==playerCar) return false;
+            auto d=moving.world->position(c.id)-p;
+            if(d.dot(d)<120*120) return false;
+            if(c.parking.x!=0) {
+                auto pos=c.parking;
+                if(stream.cells().contains({int(floorf(pos.x/48)),int(floorf(pos.z/48))})) return false;
+                vacated.erase({pos.x,pos.z});
+            }
+            c.removeParts(*moving.world);
+            moving.world->remove(c.id);
+            return true;
+        });
 #ifdef ATLAS_HAS_ASSIMP
         promenade.submit(s,p,dt);
 #endif
@@ -1235,12 +1411,30 @@ struct CityDistrict::Impl {
             if(dist>167) continue;
             if(dist<110) for(auto& parked:cell.parked) {
                 auto pos=parked.pos;
+                if(vacated.contains({pos.x,pos.z})) {
+                    auto old=cell.bodies.ids[size_t(&parked-cell.parked.data())];
+                    if(moving.world->contains(old)) moving.world->remove(old);
+                    continue;
+                }
                 // Keep paint, parking angle and ignition state tied to the
                 // space as cells stream out and back in.
                 int seed=std::abs(int(std::round(pos.x*101))+int(std::round(pos.z*179)));
                 float turn=(parked.reverse?180.f:0.f)+(seed%11-5)*.51f;
                 bool showcase=pos.x<0 && pos.x>-6 && pos.z<-8 && pos.z>-19;
                 bool on=showcase || seed%5==1;
+                if(playerCar.value && (pos-p).dot(pos-p)<144) {
+                    auto index=size_t(&parked-cell.parked.data());
+                    auto old=cell.bodies.ids[index];
+                    if(moving.world->contains(old)) moving.world->remove(old);
+                    auto h=moving.world->sedan(pos,turn);
+                    auto paint=mat[parked.paint];
+                    if(!showcase) paint.color=parkColor(seed);
+                    adopt(h,parked.style,paint);
+                    cars.at(h.value)->parking=pos;
+                    moving.world->drive(h,0,0,1,1);
+                    vacated.emplace(pos.x,pos.z);
+                    continue;
+                }
                 contact(pos,turn*.017453293f,on?1.f:0.f);
                 auto delta=pos-p;
                 if(delta.dot(delta)>78*78) continue;
@@ -1249,10 +1443,7 @@ struct CityDistrict::Impl {
                 for(int i=0;i<Count;i++) if(mesh[i]) {
                     auto material=mat[i==Paint?int(parked.paint):i];
                     if(i==Paint && !showcase) {
-                        static constexpr Vec3 paint[]={{.166f,.021f,.017f},{.025f,.033f,.046f},
-                            {.29f,.32f,.34f},{.093f,.158f,.182f},{.024f,.062f,.109f},
-                            {.35f,.29f,.221f},{.69f,.67f,.59f},{.064f,.14f,.102f}};
-                        material.color=paint[(seed/7)%8];
+                        material.color=parkColor(seed);
                     }
                     if(!on && (i==Red || i==Gold || i==WhiteLED)) {
                         material.emission={};
@@ -1270,6 +1461,18 @@ struct CityDistrict::Impl {
                 auto offset=q-d*std::clamp(q.dot(d)/d.dot(d),0.f,1.f);
                 float distance=sqrtf(offset.dot(offset));
                 if(distance<36) candidates.emplace_back(distance,line);
+            }
+            for(auto& f:cell.fixtures) {
+                bool on=!f.body.value || moving.world->mounted(f.body);
+                auto model=on?Matrix4::translation(f.base.x,f.base.y,f.base.z):moving.world->transform(f.body);
+                if(f.sign<0) model=model*Matrix4::rotationY(180);
+                auto& mesh=furniture[f.type]->mesh;
+                for(int i=0;i<Count;i++) if(mesh[i]) {
+                    auto material=mat[i];
+                    if(!on) material.emission={};
+                    s.objects.push_back({*mesh[i],model,material,dist<60});
+                }
+                if(on && !f.type && dist<60) lamps.push_back({f.base+Vec3{2*f.sign,6.2f,0},{43,25,11}});
             }
             if(dist<60) lamps.insert(lamps.end(),cell.lights.begin(),cell.lights.end());
             for(int i=0;i<Count;i++) if(cell.mesh[i]) {
@@ -1290,6 +1493,14 @@ struct CityDistrict::Impl {
         }
         // Two opposing lanes on the nearest three cross streets. Wrap only
         // outside the playable foreground, keeping a stable motion ID per car.
+        if(debris) debris->submit(s);
+        for(auto& [key,c]:cars) if(moving.world->contains(c->id)) {
+            c->draw(*this,s,p);
+            auto m=moving.world->transform(c->id);
+            auto pos=moving.world->position(c->id);
+            contact(pos,atan2f(m.at(0,2),m.at(2,2)),c->id==playerCar?1.f:0.f);
+            if(c->id==playerCar) lamps.push_back({pos-Vec3{m.at(0,2),0,m.at(2,2)}*2.88f,{3.6f,2.7f,1.79f}});
+        }
         int row=int(roundf(p.z/48));
         for(int lane=0;lane<6;lane++) {
             auto& car=traffic[lane];
@@ -1297,6 +1508,32 @@ struct CityDistrict::Impl {
             int street=row+(lane/2-(row%3+3)%3+4)%3-1;
             float z=street*48.f+dir*1.95f;
             float cruise=6.9f+.47f*lane;
+            if(moving.world) {
+                auto& w=*moving.world;
+                bool reset=!car.initialized || !moving.ids[lane].value || streets[lane]!=z || fabsf(car.pos.x-p.x)>76 || car.pos.y<-6;
+                if(reset) {
+                    auto spawn=Vec3{p.x-dir*(car.initialized?74.f:18.f+lane*10.f),0,z};
+                    if(!car.initialized) moving.ids.push_back({});
+                    else if(moving.ids[lane].value) w.remove(moving.ids[lane]);
+                    moving.ids[lane]=w.sedan(spawn,-90*dir,cruise);
+                    frames[lane]=std::make_shared<CrushFrame>();
+                    w.fitCarNodes(moving.ids[lane],frames[lane],lane%3,1460);
+                    streets[lane]=z;
+                    car.initialized=true;
+                }
+                auto id=moving.ids[lane];
+                auto m=w.transform(id);
+                car.pos=w.position(id)-Vec3{0,.65f,0};
+                float ahead=(p.x-car.pos.x)*dir;
+                float target=fabsf(p.z-z)<2.79f && ahead>0?std::clamp((ahead-4.f)*1.46f,0.f,cruise):cruise;
+                float err=target-w.velocity(id).x*dir;
+                float steer=dir*((z-car.pos.z)*.18f+m.at(2,2)*1.6f);
+                w.drive(id,std::clamp(err*.35f,0.f,1.f),std::clamp(steer,-1.f,1.f),std::clamp(-err*.35f,0.f,1.f));
+                contact(car.pos,atan2f(m.at(0,2),m.at(2,2)));
+                drawCar(s,id,p,lane,reset);
+                lamps.push_back({car.pos+Vec3{dir*2.88f,.72f,0},{3.6f,2.7f,1.79f}});
+                continue;
+            }
             bool reset=!car.initialized || z!=car.pos.z || fabsf(car.pos.x-p.x)>76;
             if(reset) car={{p.x-dir*(car.initialized?74.f:18.f+lane*10.f),0,z},cruise,dir,true};
             float ahead=(p.x-car.pos.x)*dir;
@@ -1316,8 +1553,8 @@ struct CityDistrict::Impl {
                 if(i==Paint && lane%3==1) material=mat[Ocean];
                 if(i==Paint && lane%3==2) material.color={.027f,.069f,.145f};
                 auto transform=model;
-                if(i==FrontSpokes || i==RearSpokes) {
-                    float axle=i==FrontSpokes?-1.41f:1.41f;
+                if(i>=Wheels) {
+                    float axle=i<Wheels+8?-1.41f:1.41f;
                     transform=model*Matrix4::translation(0,.327f,axle)*Matrix4::rotationX(car.roll)
                         *Matrix4::translation(0,-.327f,-axle);
                 }
@@ -1349,9 +1586,96 @@ struct CityDistrict::Impl {
     }
 };
 
-CityDistrict::CityDistrict(const std::string& dir)
-    :data(std::make_unique<Impl>((dir.empty()?std::string(ATLAS_URBAN_DIR):dir)+"/")) {}
+CityDistrict::CityDistrict(const std::string& dir,std::shared_ptr<PhysicsWorld> physics)
+    :data(std::make_unique<Impl>((dir.empty()?std::string(ATLAS_URBAN_DIR):dir)+"/")) { data->moving.world=std::move(physics); }
 CityDistrict::~CityDistrict()=default;
+void CityDistrict::setPlayerCar(BodyHandle car) {
+    if(!data->moving.world || !data->moving.world->contains(car)) throw std::invalid_argument("Unknown sedan");
+    data->adopt(car,0,data->mat[Impl::Paint]);
+    data->playerCar=car;
+}
+BodyHandle CityDistrict::nearestCar(Vec3 p,float range) {
+    auto& w=*data->moving.world;
+    float best=range*range;
+    BodyHandle result{};
+    int lane=-1;
+    auto consider=[&](BodyHandle id,int slot) {
+        if(!w.contains(id)) return;
+        auto v=w.velocity(id);
+        if(v.dot(v)>4) return;
+        auto delta=p-w.position(id);
+        float dist=delta.dot(delta);
+        if(dist<best) {best=dist;result=id;lane=slot;}
+    };
+    for(auto& [key,c]:data->cars) consider(c->id,-1);
+    for(size_t i=0;i<data->moving.ids.size();i++) consider(data->moving.ids[i],int(i));
+    if(lane>=0) data->takeTraffic(lane);
+    return result;
+}
+void CityDistrict::selectCar(BodyHandle h) {
+    if(!data->cars.contains(h.value)) throw std::invalid_argument("Car not in district");
+    data->playerCar=h;
+}
+bool CityDistrict::hasFrontDoor(BodyHandle h,float side) const {
+    return data->moving.world->load(data->cars.at(h.value)->hinges[side>0]).attached;
+}
+void CityDistrict::openDoor(float side,float degrees) {
+    auto& c=*data->cars.at(data->playerCar.value);
+    auto joint=c.hinges[side>0];
+    auto& w=*data->moving.world;
+    if(w.load(joint).attached) w.driveHinge(joint,degrees,degrees>0?420:1600,degrees>0?6:12);
+}
+CityDistrict::PanelBinding CityDistrict::panel(BodyHandle h,Panel name) const {
+    auto& car=*data->cars.at(h.value);
+    auto k=static_cast<size_t>(name);
+    if(k<car.trim.size()) return {car.trim[k].body,car.trim[k].joint};
+    k-=car.trim.size();
+    return {car.doors.at(k),car.hinges.at(k)};
+}
+void CityDistrict::breakPart(BodyHandle h,CarPart part,unsigned index) {
+    if(index>=(part==CarPart::Glass?6u:4u)) throw std::out_of_range("Unknown part");
+    data->cars.at(h.value)->separate(*data->moving.world,*data->debris,int(part),index);
+}
+CityDistrict::Damage CityDistrict::damage(BodyHandle h) const {
+    auto& car=*data->cars.at(h.value);
+    Damage d;
+    d.brokenBeams=car.frame->fractures;
+    d.tornPatches=car.tears;
+    for(size_t i=0;i<car.hull.size();i++) {
+        auto off=car.hull[i]-car.restHull[i];
+        d.crushMetres=std::max(d.crushMetres,sqrtf(off.dot(off)));
+    }
+    auto& w=*data->moving.world;
+    for(auto& a:car.trim) if(a.present) d.lostPanels+=!w.load(a.joint).attached;
+    for(auto hinge:car.hinges) if(hinge.value) d.lostPanels+=!w.load(hinge).attached;
+    for(auto wheel:car.tires) d.lostWheels+=wheel.value!=0;
+    for(bool glass:car.broken) d.brokenGlass+=glass;
+    return d;
+}
+void CityDistrict::processDamage(float) {
+    if(!data->playerCar.value) return;
+    auto& w=*data->moving.world;
+    std::map<uint64_t,Impact> strongest;
+    for(auto& hit:w.impacts()) for(auto id:{hit.a,hit.b}) {
+        if(hit.energy<15) continue;
+        if(hit.energy>1700) {
+            auto& ids=data->moving.ids;
+            auto it=std::find(ids.begin(),ids.end(),id);
+            if(it!=ids.end()) data->takeTraffic(int(it-ids.begin()));
+        }
+        if(data->cars.contains(id.value) && hit.energy>strongest[id.value].energy) strongest[id.value]=hit;
+    }
+    for(auto& [key,hit]:strongest) data->cars.at(key)->dent(w,*data->debris,hit);
+    for(auto& [key,car]:data->cars) car->advance(w);
+}
+bool CityDistrict::isTraffic(BodyHandle h) const {
+    auto& ids=data->moving.ids;
+    for(auto& [key,car]:data->cars) {
+        for(auto& a:car->trim) if(a.present && a.body==h && data->moving.world->load(a.joint).attached) return true;
+        for(int k=0;k<4;k++) if(car->doors[k].value && car->doors[k]==h && data->moving.world->load(car->hinges[k]).attached) return true;
+    }
+    return data->cars.contains(h.value) || std::find(ids.begin(),ids.end(),h)!=ids.end();
+}
 void CityDistrict::warm(Vec3 p) { data->stream.update(p.x,p.z,true); }
 CityDistrict::Stats CityDistrict::stats() const {
     auto& s=data->stream;
