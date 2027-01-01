@@ -1692,7 +1692,10 @@ CityDistrict::Damage CityDistrict::damage(BodyHandle h) const {
 void CityDistrict::processDamage(float) {
     if(!data->playerCar.value) return;
     auto& w=*data->moving.world;
-    std::map<uint64_t,Impact> strongest;
+    // Resolve each pane independently, including simultaneous contacts.
+    std::map<uint64_t,std::pair<uint64_t,int>> panes;
+    for(auto& [key,car]:data->cars) for(int k=0;k<4;k++)
+        if(car->doors[k].value && !car->broken[k]) panes.emplace(car->doors[k].value,std::pair{key,k});
     for(auto& hit:w.impacts()) for(auto id:{hit.a,hit.b}) {
         if(hit.energy<15) continue;
         if(hit.energy>1700) {
@@ -1700,10 +1703,17 @@ void CityDistrict::processDamage(float) {
             auto it=std::find(ids.begin(),ids.end(),id);
             if(it!=ids.end()) data->takeTraffic(int(it-ids.begin()));
         }
-        if(data->cars.contains(id.value) && hit.energy>strongest[id.value].energy) strongest[id.value]=hit;
+        if(auto car=data->cars.find(id.value);car!=data->cars.end())
+            car->second->dent(w,*data->debris,hit);
+        auto pane=panes.find(id.value);
+        if(pane==panes.end()) continue;
+        auto [key,k]=pane->second;
+        auto m=w.transform(id);
+        float height=(hit.point-w.position(id)).dot({m.at(0,1),m.at(1,1),m.at(2,1)});
+        if(hit.energy>800 || (height>.2f && hit.energy>30))
+            data->cars.at(key)->breakGlass(w,*data->debris,k);
     }
-    for(auto& [key,hit]:strongest) data->cars.at(key)->dent(w,*data->debris,hit);
-    for(auto& [key,car]:data->cars) car->advance(w);
+    for(auto& [key,car]:data->cars) car->advance(w,*data->debris);
 }
 bool CityDistrict::isTraffic(BodyHandle h) const {
     auto& ids=data->moving.ids;

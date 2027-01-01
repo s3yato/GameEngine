@@ -11,6 +11,7 @@ uniform float accessScale;
 uniform sampler2D albedo,normalMap,glossMap;
 uniform vec3 surface;
 uniform vec3 finish;
+uniform vec4 bruise;
 #ifdef LANDSCAPE_PASS
 // Natural lighting only. All other materials use the general program.
 const vec3 detailParams=vec3(0);
@@ -557,6 +558,12 @@ void main() {
             }
         }
 #endif
+        if(bruise.w>0.) {
+            float radius=length(world-bruise.xyz)/bruise.w;
+            float stain=1.-smoothstep(.48,1.,radius+.24*(noise(texcoord*134.)-.5));
+            pigment=mix(pigment,pigment*vec3(.39,.07,.08)+vec3(.049,.003,.004),stain*.84);
+            rough=mix(rough,.43,stain);
+        }
         if(finish.y>0.) {
             vec2 p=texcoord*40.;
             float patchiness=.48*noise(p)+.31*noise(p*3.2)+.21*noise(p*15.);

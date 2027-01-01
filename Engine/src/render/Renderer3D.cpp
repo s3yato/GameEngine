@@ -685,6 +685,7 @@ struct Renderer3D::Impl {
                 glUniform1i(surface.location("finishType"),int(m.finish));
                 glUniform1f(surface.location("foliage"),m.foliage);
                 glUniform3f(surface.location("detailParams"),m.alphaCutoff,m.cornea,m.hair);
+                glUniform4f(surface.location("bruise"),m.bruiseCenter.x,m.bruiseCenter.y,m.bruiseCenter.z,m.bruiseRadius);
                 glUniform3f(surface.location("finish"),m.cloth,m.weathering,m.saturation);
                 glUniform3f(surface.location("surface"),m.skin,m.normalMap?m.normalScale:0,m.orm?-1:m.glossMap?1:0);
                 glActiveTexture(GL_TEXTURE0);

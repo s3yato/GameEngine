@@ -19,7 +19,7 @@ In a local 2304 × 1296 portrait run the full set of changes reduced median fram
 Tested on macOS arm64 with Apple Clang, CMake 3.20+, GLFW 3.3+ and Assimp. GLAD and stb_image are vendored. The example assets are included.
 
 ```sh
-git clone --branch portfolio --single-branch https://github.com/s3yato/GameEngine.git
+git clone --branch main https://github.com/s3yato/GameEngine.git
 cd GameEngine
 brew install cmake glfw assimp
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -34,7 +34,13 @@ The city starts with indirect lighting. Use `--city --smooth` for rasterization 
 
 Run `./build/Sandbox/PhysicsPlayground` to throw balls at a stack of blocks with **Space** and rebuild it with **R**. In Trail and the city, **B** throws a box, **T** throws a ball and **X** clears thrown objects. The [physics project template](Engine/Physics.md) uses bundled [Jolt Physics 5.3.0](Engine/vendor/Jolt-LICENSE.txt).
 
-In the city, press **V** near a parked or slow-moving car to drive. **K**, **L** and **O** break glass or detach a door or wheel. Hold **Left Shift** for rear parts. Use **WASD** and **Space** for the handbrake. Stop and press **V** to exit. **H** toggles the ragdoll on foot, **J** rebuilds the crates and **U** resets the car and character.
+In the city, press **V** near a parked or slow-moving car to drive. **K**, **L** and **O** break glass or detach a door or wheel. Hold **Left Shift** for rear parts. Use **WASD** and **Space** for the handbrake. Stop and press **V** to exit. **H** triggers a fall or starts getting up once the pelvis is near the ground and the stun has passed, **J** rebuilds the crates and **U** resets the car and character.
+
+Press **4** while standing still to test a light shove. The physical controller tries a balancing step, then reaches out to brace if the character tips too far. A successful catch returns control automatically. After a fall, press **H** once the character settles.
+
+On a clear stretch of road press **5** and walk forward with **W** to try a low obstacle and hand support. **X** clears loose props and the obstacle. Running into it changes the response. Press **6** near a car or while driving to puncture a front tire, or **Left Shift + 6** for a rear tire. **7** places you on the stair landing. Walk forward with **W** and tap **H** to fall. Sprinting down with **Left Shift + W** can also cause a stumble. Tap **H** again once settled and able to stand. **U** resets the scene. See [physics setup](Engine/Physics.md) for per-tread collision, hand supports and radiator damage.
+
+For injury testing on foot, press **1** for the left leg, **2** for the left arm or **3** for a heavy chest impact. Hold **Left Shift** with **1** or **2** for the right side. Leg injuries limit speed and jumping. Arm injuries affect steering. See [physics integration](Engine/Physics.md) for impact thresholds and recovery.
 
 Without Assimp, CMake omits Trail and Portrait. Use `./build/Sandbox/Sandbox3D` for the procedural scene. Keep the source tree available at runtime for shaders and assets.
 

@@ -1,3 +1,4 @@
+#include <atlas/physics/StairFlight.hpp>
 #include <atlas/physics/StreetProps.hpp>
 #include <atlas/physics/Ragdoll.hpp>
 #include <atlas/animation/VehicleEntry.hpp>
@@ -26,6 +27,8 @@ struct Actor {
     LimbClothing clothing;
     HikingBoot shoe[2];
     Stride gait;
+    BodyTrauma trauma;
+    float landingSpeed=0;
     Rig rig{PLAYER_MODEL};
     Vec3 pos{},velocity{};
     float yaw=0,phase=.242f,clock=0,smile=0,anger=0;
@@ -115,16 +118,19 @@ struct Actor {
     }
     const Forest* forest;
     const City* city;
-    float ground(float x,float z) const {return city?City::ground(x,z):trail::ground(x,z);}
+    StairFlight stairs;
+    float ground(float x,float z) const {return city?stairs.floor(x,z,City::ground(x,z)):trail::ground(x,z);}
 
     float vertical=0,air=0,compression=0,compressionRate=0;
     bool jumpingLeft=true;
     bool grounded=true;
     void move(Vec3 desired,float dt,float happy,float stern,bool jump=false) {
         float blend=1-expf(-dt*12);
-        if(jump && grounded) {
+        float mobility=trauma.mobility();
+        desired=desired*mobility;
+        if(jump && grounded && mobility>.52f) {
             jumpingLeft=phase<.24f || phase>.74f;
-            vertical=4.36f;
+            vertical=4.36f*std::sqrt(mobility);
             grounded=false;
         }
         for(float remaining=dt;remaining>0;) {
@@ -163,10 +169,15 @@ struct Actor {
                 }
             }
             float floor=ground(pos.x,pos.z);
+            if(city && floor>pos.y+.225f && floor>City::ground(pos.x,pos.z)) {
+                pos=start; velocity={}; floor=ground(pos.x,pos.z);
+            }
+            if(grounded && pos.y-floor>.23f) grounded=false;
             vertical-=9.81f*h;
             pos.y+=vertical*h;
             if(grounded || pos.y<=floor) {
                 if(!grounded) {
+                    landingSpeed=std::max(landingSpeed,-vertical);
                     compressionRate=std::min(3.9f,-vertical*.78f);
                     phase=jumpingLeft?0.f:.5f;
                 }
@@ -242,6 +253,9 @@ struct Actor {
         float twist=(clip[2]-clip[0])*weight;
         float bend=1+clip[3]*weight*.78f+.65f*breath+lean.value+grade.value;
         float roll=bank.value+weight*(clip[14]-clip[1]*.64f)*.76f;
+        float limp=trauma.severity(Region::LeftLeg)-trauma.severity(Region::RightLeg);
+        roll+=limp*(3.f+6.f*walk*std::sin(phase*6.283185f));
+        bend+=12*trauma.severity(Region::Abdomen)+5*trauma.severity(Region::Chest);
         auto spine=[&](float t,float b,float r) {
             return M::rotationY(t*twist)*M::rotationX(b*bend)*M::rotationZ(r*roll);
         };
@@ -262,6 +276,7 @@ struct Actor {
         float beat=fmodf(clock,10.7f);
         float blink=std::max({lid(beat-2.15f),lid(beat-5.64f),.61f*lid(beat-5.93f),lid(beat-9.16f)});
         float brace=std::min(1.f,air*std::clamp(-vertical*.28f,0.f,1.f)+compression*8);
+        blink=std::max(blink,trauma.pain()*.77f);
         float gaze=.12f*tanhf(6*sinf(clock*1.73f))-.012f*bank.value;
         for(float side:{1.f,-1.f}) {
             std::string name=side>0?"Left":"Right";
@@ -272,18 +287,22 @@ struct Actor {
                 *M::rotationZ(side*(1.15f*breath+1.6f*run*(1-air)*cosf(2*cycle-.4f)));
             j[name+"Arm"]=M::rotationX(std::lerp((19+run*14)*swing+3+run*8,clip[k+3]*.96f+3+run*9,weight*.83f))
                 *M::rotationZ(-side*(34-6*run-air*18+brace*6)+clip[side>0?16:17]*weight*.38f);
+            float guard=trauma.severity(side>0?Region::LeftArm:Region::RightArm);
+            j[name+"Arm"]=j[name+"Arm"]*M::rotationX(-16*guard);
             // The elbow in bind space is flexed 43 degrees in an oblique
             // plane. Undo its roll before applying the measured flexion.
             float bend=std::lerp(13+6*walk+64*run-7*run*swing+brace*12+12*jumpReach,
                                  std::clamp(clip[k+4]*.86f,10.f,101.f),weight*.9f);
+            bend=std::lerp(bend,96.f,guard);
             j[name+"ForeArm"]=M::rotationZ(side*(39-5*run))*M::rotationY(-side*(2+3*run))
                 *M::rotationX(43-bend)*M::rotationZ(-side*44);
             j[name+"Hand"]=M::rotationX(3+side*5*weight*sinf(cycle-.69f)+2*breath+brace*12)
                 *M::rotationY(-side*(7+run*4+3*swing));
             // Curl toward the palm, gradually tightening the grip at speed.
+            float grasp=rag.fingerCurl(side>0);
             int digit=0;
             for(auto finger:{"Index","Middle","Ring","Pinky"}) {
-                float grip=13+digit*2.7f+run*22+2*sinf(clock*1.8f+digit*.54f);
+                float grip=std::lerp(13+digit*2.7f+run*22+2*sinf(clock*1.8f+digit*.54f),54.f,grasp);
                 // Adduct the outer fingers toward the middle ray at
                 // the knuckles only. The other hinges flex in the palm plane.
                 float adduction=(digit-1.32f)*(4.7f+1.6f*run);
@@ -294,7 +313,7 @@ struct Actor {
                 }
                 digit++;
             }
-            j[name+"HandThumb1"]=M::rotationX(12+run*17)*M::rotationY(side*9);
+            j[name+"HandThumb1"]=M::rotationX(12+run*17+24*grasp)*M::rotationY(side*(9+25*grasp));
             j[name+"HandThumb2"]=M::rotationX(8+run*12);
             j[name+"HandThumb3"]=M::rotationX(5+run*9+2*breath);
             float x=.0322f*side;
@@ -312,7 +331,7 @@ struct Actor {
             float corner=side>0?leftSmile:rightSmile;
             e["mouthSmile"+name]=corner*(.365f+.019f*side);
             e["cheekSquint"+name]=cheekRaise*.57f;
-            e["browDown"+name]=anger*.88f+run*.26f;
+            e["browDown"+name]=std::min(1.f,anger*.88f+run*.26f+.71f*trauma.pain());
             e["mouthFrown"+name]=anger*.37f;
             e["eyeSquint"+name]=(1-blink)*(.23f*cheekRaise+anger*.47f+.21f*wetness+.15f*effort+.04f*(1+side*sinf(clock*1.7f)));
             e["mouthPress"+name]=.18f*wetness*(1-smile);
@@ -327,16 +346,39 @@ struct Actor {
         model.at(1,3)=gait.apply(rig,pose,center,pos,yaw,phase,walk,run,air,vertical,compression,
             [&](float x,float z){return ground(x,z);},jumpingLeft);
         if(seat) seat->apply(rig,pose,model);
+        rag.poseRecovery(rig,pose,model,trauma,[&](float x,float z){return ground(x,z);});
         clothing.bend(rig,pose);
         lastModel=model;
-        if(rag.active()) rag.apply(pose,model);
+        if(rag.active() || rag.recovering()) rag.apply(pose,model);
         rig.evaluate(pose);
         auto& skin=rig.material("base");
         skin.expression={cheekRaise,anger,blink};
         rig.material("high-poly").headFrame=model*rig.attachment("Head");
+        auto first=s.objects.size();
         rig.submit(s,model);
         if(!seat || seat->t<.42f) vest.draw(s,rig,model,clothForce,clock);
         clothing.draw(s,rig,model,pose);
+        // Place marks in bone space, selecting the closest mark per garment section.
+        constexpr const char* bones[]={"Head","Spine2","Spine","LeftForeArm","RightForeArm","LeftLeg","RightLeg"};
+        for(unsigned i=0;i<7;i++) {
+            float severity=trauma.severity(Region(i));
+            if(severity<.12f) continue;
+            auto at=model*rig.attachment(bones[i]);
+            Vec3 local=rig.bindPosition(bones[i]);
+            local.z+=i<3?.105f:.056f;
+            auto coord=[&](int row){return at.at(row,3)+local.dot({at.at(row,0),at.at(row,1),at.at(row,2)});};
+            Vec3 center{coord(0),coord(1),coord(2)};
+            for(size_t k=first;k<s.objects.size();k++) {
+                auto& obj=s.objects[k];
+                auto& m=obj.material;
+                if(m.skin<=0 && m.cloth<=0) continue;
+                auto offset=center-obj.boundsCenter;
+                auto old=m.bruiseCenter-obj.boundsCenter;
+                if(m.bruiseRadius && old.dot(old)<offset.dot(offset)) continue;
+                m.bruiseCenter=center;
+                m.bruiseRadius=.024f+.105f*severity;
+            }
+        }
         std::erase_if(s.splashes,[&](auto& hit){return clock<hit.start || clock-hit.start>.55f;});
         for(float side:{1.f,-1.f}) {
             auto foot=model*rig.attachment(side>0?"LeftFoot":"RightFoot");
@@ -367,14 +409,17 @@ struct Actor {
 
 struct World {
     std::shared_ptr<PhysicsWorld> physics=std::make_shared<PhysicsWorld>();
-    PhysicsProps props{physics};
+    PhysicsProps props{physics},stairBodies{physics,3600000};
     BodyHandle actorBody{},car{};
     Ragdoll rag{*physics};
     StreetProps street{physics};
     bool driving=false;
     float steering=0;
-    void stand(Vec3 p) {
-        rag.clear();
+    float tripReady=0;
+    void stand(Vec3 p,bool recover=false) {
+        tripReady=recover?player.clock+.72f:0;
+        if(recover) rag.recover(player.trauma);
+        else rag.clear();
         p.y=player.ground(p.x,p.z);
         player.pos=p; player.velocity={}; player.vertical=0; player.grounded=true;
         actorBody=physics->capsule(p+Vec3{0,.87f,0},.28f,1.74f,{BodyMotion::Kinematic});
@@ -383,6 +428,62 @@ struct World {
         physics->remove(actorBody);
         rag.release(player.rig,player.lastModel,player.velocity+Vec3{0,player.vertical,0},kick,contact);
         player.grounded=false;
+    }
+    void simulate(float dt) {
+        physics->step(dt,[&](float h) {
+            if(!rag.active()) return;
+            auto p=rag.center();
+            rag.drive(h,player.trauma,player.ground(p.x,p.z));
+        });
+    }
+    void obstacle(Vec3 direction,float distance) {
+        auto p=player.pos+direction*distance;
+        p.y=player.ground(p.x,p.z);
+        Vec3 across{direction.z,0,-direction.x};
+        BodyOptions fixed{.motion=BodyMotion::Static,.rotationDegrees={0,atan2f(direction.x,direction.z)*57.29578f,0}};
+        props.box(p+Vec3{0,.095f,0},{.84f,.19f,.13f},{{.64f,.24f,.045f}},fixed);
+        props.box(p+across*.515f+Vec3{0,.56f,0},{.16f,1.12f,.93f},{{.21f,.31f,.34f},.65f,.43f},fixed);
+        props.limit(48);
+    }
+    void placeStairs() {
+        if(physics->contains(actorBody)) physics->remove(actorBody);
+        stairBodies.clear();
+        player.stairs.build(stairBodies,{-1.9f,0,16});
+        player.yaw=std::numbers::pi_v<float>;
+        stand({-1.9f,0,19.09f});
+        city->warm(player.pos);
+    }
+    void checkTrip() {
+        auto v=player.velocity;
+        float speed=std::sqrt(v.dot(v));
+        if(player.clock<tripReady || !player.grounded || speed<1.17f || rag.active() || rag.recovering()) return;
+        auto dir=v*(1/speed);
+        Vec3 across{dir.z,0,-dir.x};
+        // A sprint can skip the next tread and leave the trailing foot behind.
+        if(speed>3 && player.pos.y>City::ground(player.pos.x,player.pos.z)+.3f) {
+            auto next=player.pos+v*.176f;
+            if(player.pos.y-player.ground(next.x,next.z)>.30f) {
+                fall({});
+                rag.trip(player.phase<.5f,v);
+                return;
+            }
+        }
+        // Check both toe paths. Ignore walls, loose chips and obstacles moving away.
+        for(float sign:{1.f,-1.f}) {
+            Vec3 toe=player.pos+across*(sign*.115f)+Vec3{0,.118f,0};
+            auto end=toe+dir*(.30f+.042f*speed);
+            auto lower=physics->ray(toe,end,actorBody);
+            if(!lower || lower->distance<.02f) continue;
+            auto id=lower->body;
+            if(player.stairs.index(id)>=0) continue;
+            if(physics->motion(id)==BodyMotion::Dynamic && physics->massKg(id)<1.5f) continue;
+            if((v-physics->velocity(id)).dot(dir)<1.1f) continue;
+            Vec3 lift{0,.315f,0};
+            if(physics->ray(toe+lift,end+lift,actorBody)) continue;
+            fall({},lower->point);
+            rag.trip(sign>0,v);
+            break;
+        }
     }
     void setupRoad() {
         street.clear();
@@ -487,6 +588,8 @@ struct World {
     void frame(float angle,float height,float distance,bool close) {
         auto& s=scene;
         float elapsed=std::max(0.f,player.clock-previousTime);
+        player.trauma.advance(elapsed);
+        rag.advanceRecovery(elapsed,player.trauma.mobility());
         float target=raining?1.f:0.f;
         s.rainfall=std::lerp(s.rainfall,target,1-expf(-elapsed*3));
         s.wetness=std::lerp(s.wetness,target,1-expf(-elapsed*.32f));
@@ -519,6 +622,7 @@ struct World {
         s.brush=true;
         if(driving) seat.car=physics->transform(car);
         player.draw(s,rag,(boarding || driving)?&seat:nullptr);
+        if(!boarding && !driving && !rag.active()) rag.sample(player.rig,player.lastModel,elapsed);
         auto p=player.pos;
         auto& cam=s.camera;
         Vec3 front{sinf(player.yaw),0,cosf(player.yaw)};
@@ -543,6 +647,12 @@ struct World {
         if(rag.active()) {
             cam.target=rag.center()+Vec3{0,.22f,0};
             cam.eye=cam.target+Vec3{sinf(angle)*3,1.4f,cosf(angle)*3};
+        } else if(rag.recovering()) {
+            float t=rag.recoveryWeight();
+            auto focus=rag.recoveryCenter()+Vec3{0,.22f,0};
+            auto eye=focus+Vec3{sinf(angle)*3,1.4f,cosf(angle)*3};
+            cam.target=cam.target+(focus-cam.target)*t;
+            cam.eye=cam.eye+(eye-cam.eye)*t;
         }
         if(driving) {
             auto m=physics->transform(car);
@@ -610,27 +720,66 @@ struct World {
             if(dusk) for(auto& light:s.lights) light.intensity=light.intensity*.46f;
             city->submit(s,p,elapsed);
         }
+        if(city && !boarding && !driving && !rag.active()) checkTrip();
         Vec3 center=p+Vec3{0,.87f,0};
         if(!boarding && !driving && !rag.active()) {
             auto delta=physics->position(actorBody)-center;
             if(delta.dot(delta)>1) physics->teleport(actorBody,center);
             else physics->move(actorBody,center);
         }
-        physics->step(elapsed);
-        if(city) city->processDamage(elapsed);
-        if(city && !boarding && !driving && !rag.active()) for(auto hit:physics->impacts()) {
-            if(hit.a!=actorBody && hit.b!=actorBody) continue;
-            auto other=hit.a==actorBody?hit.b:hit.a;
-            if(hit.speed>3.5f && (city->isTraffic(other) || other==car)) {
-                auto direction=hit.normal*(hit.a==actorBody?-1.f:1.f);
-                fall(direction*(std::min(hit.speed,22.f)*27.f)+Vec3{0,30,0},hit.point);
-                break;
+        Vec3 before=driving?physics->velocity(car):Vec3{};
+        simulate(elapsed);
+        if(driving) {
+            Vec3 dv=physics->velocity(car)-before;
+            // Belt and seat spread a rapid deceleration over the chest and abdomen.
+            float energy=2.4f*std::max(0.f,dv.dot(dv)-16.f);
+            if(energy>0) {
+                player.trauma.hit(Region::Chest,.7f*energy);
+                player.trauma.hit(Region::Abdomen,.3f*energy);
             }
         }
+        if(city) city->processDamage(elapsed);
+        if(rag.active()) {
+            rag.impacts(player.trauma);
+            if(rag.reflex()==Ragdoll::Reflex::Caught && player.trauma.canStand())
+                stand(rag.center(),true);
+        }
+        else if(!boarding && !driving) {
+            // The walking capsule is kinematic. Limit energy to the effective
+            // mass of the struck region, even for a very heavy moving object.
+            const Impact* best=nullptr;
+            float peak=0;
+            for(auto& hit:physics->impacts()) {
+                if(hit.a!=actorBody && hit.b!=actorBody) continue;
+                float energy=std::min(hit.energy,12.f*hit.speed*hit.speed);
+                if(energy>peak) {peak=energy;best=&hit;}
+            }
+            if(best) {
+                auto d=best->point-player.pos;
+                float lateral=d.dot({cosf(player.yaw),0,-sinf(player.yaw)});
+                bool left=lateral>0;
+                auto part=d.y>1.46f?Region::Head:d.y<.85f?(left?Region::LeftLeg:Region::RightLeg):
+                    std::abs(lateral)>.2f?(left?Region::LeftArm:Region::RightArm):
+                    d.y<1.09f?Region::Abdomen:Region::Chest;
+                auto other=best->a==actorBody?best->b:best->a;
+                bool knockdown=player.trauma.hit(part,peak);
+                if(knockdown || (city && city->isTraffic(other) && best->speed>2.f)) {
+                    auto direction=best->normal*(best->a==actorBody?-1.f:1.f);
+                    fall(direction*std::min(540.f,2*peak/best->speed),best->point);
+                }
+            }
+            if(!rag.active() && player.landingSpeed>5.6f) {
+                float energy=6*(player.landingSpeed*player.landingSpeed-31.36f);
+                if(player.trauma.hit(player.jumpingLeft?Region::LeftLeg:Region::RightLeg,energy))
+                    fall({0,-std::min(180.f,energy*.35f),0},player.pos);
+            }
+        }
+        player.landingSpeed=0;
         street.submit(s);
         props.fracture();
         props.limit(96);
         props.submit(s);
+        stairBodies.submit(s);
     }
 };
 
@@ -652,14 +801,16 @@ class Trail final : public IGame {
     Reel reel;
     bool urban,benchmark,capture,close=false,toggle=false,giHeld=false,scaleHeld=false;
     int frame=0;
-    bool partHeld=false;
+    bool partHeld=false,obstacleHeld=false,stairsHeld=false;
+    unsigned stairHits=0;
+    bool injuryHeld=false,pushHeld=false;
     bool restoreHeld=false,vehicleHeld=false,ragHeld=false,resetHeld=false;
     bool boxHeld=false,ballHeld=false;
     bool dragging=false,jumpHeld=false,rainHeld=false,duskHeld=false;
     double lastX=0,lastY=0;
 public:
     Trail(bool test,bool bench,Reel movie,bool portraitBench,bool longRun,bool city):sampleCount(longRun?300:60),reel(movie),urban(city),benchmark(bench),capture(test),close(portraitBench) {}
-    bool performance=false,physicsCheck=false;
+    bool performance=false,physicsCheck=false,fallCheck=false;
     bool preview=false,motionTest=false,trafficTest=false,switchTest=false;
     bool native=false,fullscreenKey=false,startDXR=false,startGI=false,pathHeld=false;
     void sizeWindow(){
@@ -720,6 +871,190 @@ public:
         }
     }
     void update(float dt,const Input& input) override {
+        if(fallCheck) {
+            auto& w=*world;
+            auto& actor=w.player;
+            if(frame<4) actor.move({0,0,-3.8f},.08f,0,0);
+            if(frame==4 || frame==9) {
+                bool side=frame==4;
+                auto contact=actor.pos+Vec3{side?.21f:0.f,side?1.27f:.56f,0};
+                w.fall(side?Vec3{-135,12,0}:Vec3{0,6,115},contact);
+                float peak=0;
+                for(int i=0;i<260;i++) {
+                    w.simulate(1.f/120);
+                    w.rag.impacts(actor.trauma);
+                    peak=std::max(peak,w.rag.selfPenetration());
+                }
+                std::cout<<"Fall "<<frame<<" peak "<<peak<<" settled "<<w.rag.selfPenetration()
+                         <<" pelvis "<<w.rag.center().y<<" pain "<<actor.trauma.pain()<<std::endl;
+                if(!(peak<.005f && w.rag.selfPenetration()<.002f && w.rag.center().y>.04f &&
+                     w.rag.center().y<.65f && actor.trauma.pain()>0)) throw std::runtime_error("Fall outside tolerance");
+                actor.clock+=.02f;
+            }
+            if(frame==10) {
+                w.stand(w.rag.center());
+                actor.trauma.reset();
+                actor.yaw=0;
+                auto ball=w.physics->sphere(actor.pos+Vec3{.51f,.54f,0},.07f,
+                    {.mass=2,.continuous=true,.velocity={-14,0,0}});
+                actor.clock+=.033f;
+                w.frame(angle,height,distance,false);
+                w.physics->remove(ball);
+                float left=actor.trauma.severity(Region::LeftLeg);
+                std::cout<<"Leg impact "<<left<<" mobility "<<actor.trauma.mobility()<<std::endl;
+                if(!(left>.15f && !actor.trauma.severity(Region::RightLeg) && !w.rag.active()))
+                    throw std::runtime_error("Missed local leg injury");
+                return;
+            }
+            if(frame==12) {
+                w.physics->remove(w.actorBody);
+                actor.trauma.reset();
+                w.stand({.69f,0,8.2f});
+                actor.move({},.5f,0,0);
+            }
+            if(frame==13) {
+                w.fall({0,0,14},actor.pos+Vec3{0,1.22f,0});
+                for(int i=0;i<60 && w.rag.active();i++) {
+                    w.simulate(1.f/120);
+                    w.rag.impacts(actor.trauma);
+                    if(w.rag.reflex()==Ragdoll::Reflex::Caught) break;
+                }
+                std::cout<<"Balance "<<int(w.rag.reflex())<<" pelvis "<<w.rag.center().y<<std::endl;
+                if(w.rag.reflex()!=Ragdoll::Reflex::Caught) throw std::runtime_error("Light shove toppled character");
+                actor.clock+=.016f;
+            }
+            if(frame==14) {
+                if(w.rag.active() || !w.rag.recovering()) throw std::runtime_error("Missed automatic balance recovery");
+                actor.move({},.3f,0,0);
+            }
+            if(frame==15) {
+                actor.trauma.hit(Region::LeftArm,195);
+                w.fall({0,0,132},actor.pos+Vec3{0,1.32f,0});
+                for(int i=0;i<38;i++) w.simulate(1.f/120);
+                float left=w.rag.handEffort(true),right=w.rag.handEffort(false);
+                std::cout<<"Brace impulse "<<left<<" "<<right<<std::endl;
+                if(w.rag.reflex()!=Ragdoll::Reflex::Brace || !(left<right && left>0))
+                    throw std::runtime_error("Injured arm failed to yield");
+                actor.clock+=.016f;
+            }
+            if(frame==16) {
+                w.stand({.69f,0,8.2f});
+                actor.yaw=0;
+                actor.trauma.reset();
+                actor.move({},.1f,0,0);
+                w.obstacle({0,0,1},.42f);
+            }
+            if(frame==17) {
+                actor.velocity={0,0,1.55f};
+                actor.clock+=.017f;
+            }
+            if(frame==18) {
+                if(!w.rag.tripped()) throw std::runtime_error("Missed toe obstruction");
+                for(int i=0;i<60 && w.rag.longestGrip()<.055f;i++) w.simulate(1.f/120);
+                std::cout<<"Grip seconds "<<w.rag.longestGrip()<<" state "<<int(w.rag.reflex())<<std::endl;
+                if(w.rag.longestGrip()<.05f) throw std::runtime_error("Missed hand support");
+                actor.clock+=.017f;
+            }
+            if(frame==19) {
+                w.props.clear();
+                w.simulate(.05f);
+                if(w.rag.holding(true).value || w.rag.holding(false).value)
+                    throw std::runtime_error("Grip survived deleted support");
+                actor.clock+=.017f;
+            }
+            if(frame==20) {
+                using P=Ragdoll::Posture;
+                if(Ragdoll::classify({0,0,1})!=P::Back || Ragdoll::classify({0,0,-1})!=P::Front ||
+                   Ragdoll::classify({-1,0,0})!=P::LeftSide || Ragdoll::classify({1,0,0})!=P::RightSide ||
+                   Ragdoll::classify({0,1,0})!=P::Seated) throw std::runtime_error("Incorrect rise orientation");
+                if(!w.rag.active()) w.physics->remove(w.actorBody);
+                w.stand({.69f,0,8.2f});
+                actor.yaw=0;
+                actor.trauma.reset();
+                actor.move({},.1f,0,0);
+                w.obstacle({0,0,1},.42f);
+            }
+            if(frame==21) {
+                actor.velocity={0,0,1.48f};
+                actor.clock+=.017f;
+            }
+            if(frame==22) {
+                if(!w.rag.tripped()) throw std::runtime_error("Missed repeat trip");
+                for(int i=0;i<90 && w.rag.reflex()!=Ragdoll::Reflex::Caught;i++) {
+                    w.simulate(1.f/120);
+                    w.rag.impacts(actor.trauma);
+                }
+                std::cout<<"After support "<<int(w.rag.reflex())<<" hip "<<w.rag.center().y
+                    <<" hold "<<w.rag.longestGrip()<<std::endl;
+                if(w.rag.reflex()!=Ragdoll::Reflex::Caught || w.rag.longestGrip()<.09f)
+                    throw std::runtime_error("Did not regain balance using support");
+                actor.clock+=.017f;
+            }
+            if(frame==23) {
+                actor.trauma.reset();
+                w.placeStairs();
+                actor.move({},.1f,0,0);
+            }
+            if(frame>=24 && frame<=32) {
+                if(frame==24) {
+                    actor.velocity={0,0,-1.7f};
+                    w.fall({0,14,-85});
+                }
+                for(int i=0;i<40;i++) {
+                    w.simulate(1.f/120);
+                    w.rag.impacts(actor.trauma);
+                    for(auto& hit:w.physics->impacts()) {
+                        int n=std::max(actor.stairs.index(hit.a),actor.stairs.index(hit.b));
+                        if(n>=0 && hit.speed>.3f) stairHits|=1u<<n;
+                    }
+                }
+                actor.clock+=.016f;
+                auto p=w.rag.center();
+                std::cout<<"Stair hits "<<stairHits<<" pelvis "<<p.y<<", "<<p.z<<std::endl;
+                if(frame==32 && (!(p.y<1.8f && p.y>0 && p.z<18.7f) || !(stairHits&(stairHits-1)) ||
+                    w.rag.selfPenetration()>.008f)) throw std::runtime_error("Stair tumble failed");
+            }
+            if(frame==33) w.stand(w.rag.center(),true);
+            if(frame>=33 && frame<=44) actor.move({},.24f,0,0);
+            if(frame==45) {
+                actor.trauma.reset();
+                w.placeStairs();
+                actor.move({0,0,-1.48f},.33f,0,0);
+            }
+            if(frame==46) {
+                if(w.rag.active()) throw std::runtime_error("Tripped at walking speed");
+                actor.move({0,0,-3.8f},.17f,0,0);
+            }
+            if(frame==11) {
+                actor.trauma.hit(Region::LeftLeg,205);
+                actor.trauma.hit(Region::RightArm,155);
+                actor.move({0,0,3.8f},.33f,0,0,true);
+                float speed=std::sqrt(actor.velocity.dot(actor.velocity));
+                std::cout<<"Injured speed "<<speed<<" m/s"<<std::endl;
+                if(!actor.grounded || !(speed>.5f && speed<2.f))
+                    throw std::runtime_error("Injury failed to limit sprint and jump");
+            }
+            if(frame==5) {
+                if(w.rag.handEffort(true)<=0 || w.rag.handEffort(false)<=0) throw std::runtime_error("No bracing");
+                actor.trauma.hit(Region::LeftLeg,190);
+                w.stand(w.rag.center(),true);
+                if(w.rag.supportSide()!=-1) throw std::runtime_error("Wrong support side");
+            }
+            if(frame>=5 && frame<=8) actor.move({},.54f,0,0);
+            w.frame(angle,height,distance,false);
+            if(frame>=23) {
+                w.scene.camera.target={-1.9f,1.55f,17.55f};
+                w.scene.camera.eye={3.6f,5.65f,14.6f};
+            }
+            if(frame==18) {
+                auto p=w.rag.active()?w.rag.center():w.rag.recoveryCenter();
+                w.scene.camera.target=p+Vec3{0,.2f,0};
+                w.scene.camera.eye=p+Vec3{1.7f,1.6f,-1.55f};
+            }
+            if(frame==5 && !w.rag.recovering()) throw std::runtime_error("Skipped recovery");
+            if(frame==8 && w.rag.recovering()) throw std::runtime_error("Recovery stalled");
+            return;
+        }
         if(physicsCheck) {
             auto& w=*world;
             auto& actor=w.player;
@@ -728,9 +1063,12 @@ public:
                 w.fall({44,12,-86});
                 float peak=0;
                 for(int i=0;i<200;i++) {
-                    w.physics->step(1.f/120);
+                    w.simulate(1.f/120);
+                    w.rag.impacts(actor.trauma);
                     peak=std::max(peak,w.rag.selfPenetration());
                 }
+                std::cout<<"Bones "<<w.rag.size()<<" pain "<<actor.trauma.pain()<<std::endl;
+                if(w.rag.size()!=16) throw std::runtime_error("Missing articulated body");
                 std::cout<<"Ragdoll overlap peak "<<peak<<" settled "<<w.rag.selfPenetration()<<std::endl;
                 actor.clock+=.033f;
                 if(peak>.005f || w.rag.selfPenetration()>.002f)
@@ -800,6 +1138,23 @@ public:
                 angle=atan2f(-m.at(0,0),-m.at(2,0));
             }
             if(frame==5) {
+                auto door=w.city->panel(w.car,City::Panel::FrontRightDoor).body;
+                auto m=w.physics->transform(door);
+                Vec3 out{m.at(0,0),m.at(1,0),m.at(2,0)};
+                Vec3 up{m.at(0,1),m.at(1,1),m.at(2,1)};
+                auto glass=w.city->damage(w.car).brokenGlass;
+                auto ball=w.physics->sphere(w.physics->position(door)+out*.43f+up*.31f,.055f,
+                    {.mass=1,.continuous=true,.velocity=out*(-13.f)});
+                bool struck=false;
+                for(int i=0;i<10;i++) {
+                    w.physics->step(1.f/120);
+                    for(auto& hit:w.physics->impacts())
+                        struck|=(hit.a==ball && hit.b==door) || (hit.a==door && hit.b==ball);
+                    w.city->processDamage();
+                }
+                w.physics->remove(ball);
+                if(!struck || w.city->damage(w.car).brokenGlass<=glass)
+                    throw std::runtime_error("Door impact failed to shatter side window");
                 w.city->breakPart(w.car,City::CarPart::Glass,4);
                 w.city->breakPart(w.car,City::CarPart::Door,0);
                 if(w.city->damage(w.car).lostWheels) throw std::runtime_error("Wheel lost after hitting crates");
@@ -821,6 +1176,12 @@ public:
                 }
                 w.physics->remove(wall);
                 auto damage=w.city->damage(w.car);
+                auto wear=w.physics->wear(w.car);
+                std::cout<<"Suspension loss "<<wear.suspensionLoss[0]<<" "<<wear.suspensionLoss[1]<<std::endl;
+                if(!(std::max(wear.suspensionLoss[0],wear.suspensionLoss[1])>0))
+                    throw std::runtime_error("Missing strut damage");
+                std::cout<<"Engine torque loss "<<wear.engineLoss<<" toe "<<wear.toeRadians[0]<<" "<<wear.toeRadians[1]<<std::endl;
+                if(!(wear.engineLoss>0 && wear.engineLoss<=1)) throw std::runtime_error("Missing engine damage");
                 for(int i=0;i<14;i++) {
                     auto panel=w.city->panel(w.car,City::Panel(i));
                     if(!panel.body.value) continue;
@@ -848,6 +1209,13 @@ public:
                 w.city->setPlayerCar(w.car);
                 for(int i=0;i<120;i++) {
                     if(i==20) w.physics->drive(w.car,0,0,1,1);
+                    w.physics->step(1.f/60);
+                    w.city->processDamage(1.f/60);
+                }
+                // A released pole can slide along the bonnet before clearing it.
+                // Keep the 2 s release deadline, then allow up to 2 s to tip over.
+                if(w.physics->mounted(pole->body)) throw std::runtime_error("Street lamp failed to detach");
+                for(int i=0;i<120 && w.physics->transform(pole->body).at(1,1)>=.65f;++i) {
                     w.physics->step(1.f/60);
                     w.city->processDamage(1.f/60);
                 }
@@ -949,11 +1317,14 @@ public:
         if(!capture && !benchmark && reel==Reel::None) {
             if(urban && key(GLFW_KEY_U) && !restoreHeld) {
                 if(world->physics->contains(world->actorBody)) world->physics->remove(world->actorBody);
+                world->stairBodies.clear();
+                actor.stairs={};
                 world->city=std::make_unique<City>("",world->physics);
                 world->player.city=world->city.get();
                 world->boarding=0;
                 world->city->warm({.69f,0,8.2f});
                 world->driving=false;
+                actor.trauma.reset();
                 world->steering=0;
                 world->stand({.69f,0,8.2f});
                 world->car=world->physics->sedan({2.38f,0,8.2f},0);
@@ -966,9 +1337,17 @@ public:
             restoreHeld=key(GLFW_KEY_U);
             if(urban && key(GLFW_KEY_J) && !resetHeld) world->setupRoad();
             resetHeld=key(GLFW_KEY_J);
-            if(key(GLFW_KEY_V) && !vehicleHeld) world->enterExit();
+            if(key(GLFW_KEY_V) && !vehicleHeld && !world->rag.recovering()) world->enterExit();
             vehicleHeld=key(GLFW_KEY_V);
-            bool part=key(GLFW_KEY_K)||key(GLFW_KEY_L)||key(GLFW_KEY_O);
+            if(urban && key(GLFW_KEY_5) && !obstacleHeld && !world->driving && !world->boarding && !world->rag.active())
+                world->obstacle(forward,2.f);
+            obstacleHeld=key(GLFW_KEY_5);
+            if(urban && key(GLFW_KEY_7) && !stairsHeld && !world->driving && !world->boarding) {
+                world->placeStairs();
+                angle=0; close=false;
+            }
+            stairsHeld=key(GLFW_KEY_7);
+            bool part=key(GLFW_KEY_6)||key(GLFW_KEY_K)||key(GLFW_KEY_L)||key(GLFW_KEY_O);
             if(urban && part && !partHeld && !world->boarding) {
                 auto h=world->driving?world->car:world->city->nearestCar(actor.pos);
                 if(h.value) {
@@ -977,7 +1356,9 @@ public:
                     int side=world->driving?0:d.dot({m.at(0,0),0,m.at(2,0)})>0;
                     int index=side+(key(GLFW_KEY_LEFT_SHIFT)?2:0);
                     if(key(GLFW_KEY_K) && key(GLFW_KEY_LEFT_CONTROL)) index=key(GLFW_KEY_LEFT_SHIFT)?5:4;
-                    world->city->breakPart(h,key(GLFW_KEY_K)?City::CarPart::Glass:key(GLFW_KEY_L)?City::CarPart::Door:City::CarPart::Wheel,index);
+                    if(key(GLFW_KEY_6)) {
+                        if(world->city->damage(h).lostWheels==0) world->physics->puncture(h,index);
+                    } else world->city->breakPart(h,key(GLFW_KEY_K)?City::CarPart::Glass:key(GLFW_KEY_L)?City::CarPart::Door:City::CarPart::Wheel,index);
                 }
             }
             partHeld=part;
@@ -988,8 +1369,24 @@ public:
                 world->frame(angle,height,distance,false);
                 return;
             }
-            if(!world->driving && key(GLFW_KEY_H) && !ragHeld && actor.clock>0) {
-                if(world->rag.active()) world->stand(world->rag.center());
+            if(key(GLFW_KEY_4) && !pushHeld && !world->driving && !world->rag.active() && !world->rag.recovering() && actor.clock>0)
+                world->fall(forward*14.f,actor.pos+Vec3{0,1.22f,0});
+            pushHeld=key(GLFW_KEY_4);
+            bool wound=key(GLFW_KEY_1)||key(GLFW_KEY_2)||key(GLFW_KEY_3);
+            if(wound && !injuryHeld && !world->driving && !world->rag.active() && actor.clock>0) {
+                bool rightSide=key(GLFW_KEY_LEFT_SHIFT);
+                auto region=key(GLFW_KEY_1)?(rightSide?Region::RightLeg:Region::LeftLeg):
+                    key(GLFW_KEY_2)?(rightSide?Region::RightArm:Region::LeftArm):Region::Chest;
+                if(actor.trauma.hit(region,region==Region::Chest?530:region==Region::LeftArm || region==Region::RightArm?155:205))
+                    world->fall(forward*142.f,actor.pos+Vec3{0,1.3f,0});
+            }
+            injuryHeld=wound;
+            if(!world->driving && !world->rag.recovering() && key(GLFW_KEY_H) && !ragHeld && actor.clock>0) {
+                if(world->rag.active()) {
+                    auto center=world->rag.center();
+                    if(actor.trauma.canStand() && center.y<actor.ground(center.x,center.z)+.68f)
+                        world->stand(center,true);
+                }
                 else world->fall(forward*85.f+Vec3{0,14,0});
             }
             ragHeld=key(GLFW_KEY_H);
@@ -1003,7 +1400,9 @@ public:
                     float speed=sim.velocity(car).dot({-m.at(0,2),-m.at(1,2),-m.at(2,2)});
                     float gas=key(GLFW_KEY_W)-key(GLFW_KEY_S);
                     float steer=(key(GLFW_KEY_D)-key(GLFW_KEY_A))/(1+.055f*fabsf(speed));
-                    world->steering+=std::clamp(steer-world->steering,-dt*3,dt*3);
+                    float grip=1-.48f*std::max(actor.trauma.severity(Region::LeftArm),actor.trauma.severity(Region::RightArm));
+                    float limit=dt*3*grip;
+                    world->steering+=std::clamp(steer-world->steering,-limit,limit);
                     bool braking=gas*speed<-.55f;
                     sim.drive(car,braking?0:gas,world->steering,braking?1:0,key(GLFW_KEY_SPACE));
                     actor.pos=sim.position(car)-Vec3{0,.65f,0};
@@ -1156,6 +1555,7 @@ public:
         } else {
             bool jump=key(GLFW_KEY_SPACE);
             if(jump) close=false;
+            if(world->rag.recovering()) {direction={};jump=false;}
             actor.move(direction,dt,key(GLFW_KEY_F),key(GLFW_KEY_G),jump && !jumpHeld);
             jumpHeld=jump;
         }
@@ -1168,6 +1568,13 @@ public:
         world->scene.renderScale=performance?.75f:1.f;
         world->scene.temporalAA=!capture && reel!=Reel::Probe;
         world->renderer.render(world->scene,w,h,world->player.clock);
+        if(fallCheck) {
+            if(frame>=4) saveFrame(("Fall"+std::to_string(frame)+".ppm").c_str(),w,h);
+            if(frame==44 && world->rag.recovering()) throw std::runtime_error("Stair recovery stalled");
+            if(frame==46 && !world->rag.tripped()) throw std::runtime_error("Missed sprint stumble");
+            if(++frame==47) glfwSetWindowShouldClose(window,1);
+            return;
+        }
         if(physicsCheck) {
             const char* names[]={"StartPhysics.ppm","Ragdoll.ppm","Boarding.ppm","Crash.ppm","Exit.ppm","Damage.ppm","Crush.ppm","Pole.ppm"};
             saveFrame(names[frame],w,h);
@@ -1404,7 +1811,8 @@ int main(int argc,char** argv) try {
     Reel reel=city && mode=="--avenue-reel"?Reel::Avenue:mode=="--gear-reel"?Reel::Gear:mode=="--gait-reel"?Reel::Gait:mode=="--weather-reel"?Reel::Weather:mode=="--walk-reel"?Reel::Walk:mode=="--reel"?Reel::Showcase:
               !city && mode=="--pond-reel"?Reel::Pond:!city && mode=="--probe-reel"?Reel::Probe:Reel::None;
     Trail game(capture,benchmark,reel,portraitBench,longRun,city);
-    game.physicsCheck=city && mode=="--physics-check";
+    game.fallCheck=city && mode=="--fall-check";
+    game.physicsCheck=game.fallCheck || (city && mode=="--physics-check");
     game.preview=mode=="--preview";
     game.trafficTest=city && mode=="--traffic-test";
     game.switchTest=city && mode=="--switch-test";

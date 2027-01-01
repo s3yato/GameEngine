@@ -2,7 +2,7 @@ struct Mat {
     uint mesh,indices,tex,orm,gloss,finish,normal,flags;
     float4 base,glow,params;
     uint oldSlot,key,player,reproject;
-    float4 oldTransform[3],head[3];
+    float4 oldTransform[3],head[3],bruise;
 };
 struct Config {
     float4 eye,right,up,forward,sun,power,sky,horizon,oldEye,oldRight,oldUp,oldForward;
@@ -371,6 +371,12 @@ void renderPaths(uint3 tid,bool gi){
                 }
                 emission=tint*(.018+on*(.32+.59*seed))*light*(1-slats*.62);
             }
+        }
+        if(m.bruise.w>0){
+            float radius=length(p-m.bruise.xyz)/m.bruise.w;
+            float stain=1-smoothstep(.48,1.,radius+.24*(hash(floor(uv*134))-.5));
+            base=lerp(base,base*float3(.39,.07,.08)+float3(.049,.003,.004),stain*.84);
+            rough=lerp(rough,.43,stain);
         }
         base=clamp(base,.004,.96);
         if((m.flags&1) && gn.y>.8){

@@ -641,14 +641,35 @@ float Rig::maxLockOffset() const {
 void Rig::evaluate(const Pose& pose) {
     for(auto& j:data->joints) {
         j.delta=j.parent<0?M::identity():data->joints[j.parent].delta;
-        if(auto it=pose.physicsPose.find(j.name);it!=pose.physicsPose.end()) {
-            j.delta=it->second;
+        auto physical=pose.physicsPose.find(j.name);
+        if(physical!=pose.physicsPose.end() && pose.physicsWeight>=1) {
+            j.delta=physical->second;
             continue;
         }
         auto found=pose.joints.find(j.name);
-        if(found==pose.joints.end()) continue;
+        if(found==pose.joints.end() && physical==pose.physicsPose.end()) continue;
         Vec3 p=transform(j.bind,{},1);
-        j.delta=j.delta*M::translation(p.x,p.y,p.z)*found->second*M::translation(-p.x,-p.y,-p.z);
+        if(found!=pose.joints.end())
+            j.delta=j.delta*M::translation(p.x,p.y,p.z)*found->second*M::translation(-p.x,-p.y,-p.z);
+        if(physical==pose.physicsPose.end() || pose.physicsWeight<=0) continue;
+        // Interpolate rotations around the parent's current joint anchor.
+        // Fade solver anchor errors continuously when leaving a physical pose.
+        DualQuaternion animated,fallen,blend;
+        if(!animated.setRigid(j.delta) || !fallen.setRigid(physical->second)) continue;
+        float t=pose.physicsWeight;
+        blend.add(animated,1-t,animated);
+        blend.add(fallen,t,animated);
+        blend.normalize();
+        auto anchor=animated.transform(p);
+        float u=std::clamp((t-.72f)/.28f,0.f,1.f);
+        float translation=j.name=="Hips"?t:u*u*(3-2*u);
+        anchor=anchor*(1-translation)+fallen.transform(p)*translation;
+        Vec3 columns[]={blend.rotate({1,0,0}),blend.rotate({0,1,0}),blend.rotate({0,0,1}),anchor-blend.rotate(p)};
+        for(int i=0;i<4;i++) {
+            j.delta.at(0,i)=columns[i].x;
+            j.delta.at(1,i)=columns[i].y;
+            j.delta.at(2,i)=columns[i].z;
+        }
     }
     detail::LidMotion lids(pose);
     auto deformPart=[&](Part& p){if(p.visible)p.deform(pose,data->joints,lids);};

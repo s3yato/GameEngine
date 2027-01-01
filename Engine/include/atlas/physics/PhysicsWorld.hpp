@@ -2,9 +2,11 @@
 #include <atlas/Math/Matrix4.hpp>
 #include <atlas/Math/Vec3.hpp>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <atlas/physics/PartPhysics.hpp>
 #include <span>
+#include <array>
 #include <cstdint>
 
 namespace atlas {
@@ -22,6 +24,14 @@ struct BodyHandle {
 class CrushFrame;
 struct BoxPart {Vec3 center,half;};
 struct Impact { BodyHandle a,b; Vec3 point,normal; float speed,energy; int nodeA=-1,nodeB=-1; };
+struct VehicleWear {
+    std::array<float,4> deflation{}; // 0 inflated, 1 flat
+    float radiatorDamage=0,coolant=1,overheat=0; // normalized, coolant starts full
+    float engineLoss=0; // 0..1, persistent reduction of peak torque
+    std::array<Vec3,4> mountOffset{}; // FL, FR, RL, RR in local metres
+    std::array<float,4> toeRadians{};
+    std::array<float,4> suspensionLoss{}; // permanent travel and damping loss per corner
+};
 struct PhysicsHit { BodyHandle body; Vec3 point; float distance; };
 
 // Owner-thread API. SI units, +Y up, shapes centred at the given position.
@@ -53,6 +63,8 @@ public:
     BodyHandle terrain(std::span<const Vec3> vertices,std::span<const unsigned> triangles,float friction=.8f);
     // Sedan, local forward -Z. Wheel order FL, FR, RL, RR.
     BodyHandle sedan(Vec3 road,float yawDegrees,float speed=0);
+    void puncture(BodyHandle,unsigned wheel,float leakPerSecond=1.2f);
+    VehicleWear wear(BodyHandle) const;
     void drive(BodyHandle,float throttle,float steering,float brake,float handbrake=0);
     void fitCarNodes(BodyHandle,std::shared_ptr<CrushFrame>,int style,float mass);
     BodyHandle breakaway(Vec3 base,std::span<const BoxPart>,float kg,float releaseJoules);
@@ -76,7 +88,10 @@ public:
     Vec3 position(BodyHandle) const;
     Vec3 velocity(BodyHandle) const;
     Matrix4 model(BodyHandle) const; // world transform including primitive scale
-    std::optional<PhysicsHit> ray(Vec3 from,Vec3 to) const;
-    void step(float seconds);
+    BodyMotion motion(BodyHandle) const;
+    // Ignore a body or all the limbs of its skeleton.
+    std::optional<PhysicsHit> ray(Vec3 from,Vec3 to,BodyHandle ignore={}) const;
+    // Controllers may apply impulses before each fixed tick. Do not recurse into step.
+    void step(float seconds,const std::function<void(float)>& beforeTick={});
 };
 }

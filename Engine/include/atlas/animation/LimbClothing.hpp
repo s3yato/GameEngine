@@ -104,6 +104,7 @@ struct LimbClothing {
             mat.color={.207f,.26f,.23f};
             mat.cloth=.71f; mat.roughness=.82f;
             s.objects.push_back({*mesh,model,mat});
+            s.objects.back().boundsCenter=rotateVector(model,hinge)+Vec3{model.at(0,3),model.at(1,3),model.at(2,3)};
         }
     } sleeves[2];
     void init(Rig& rig,const std::string& suit) {

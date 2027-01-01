@@ -156,8 +156,10 @@ struct Coach {
                 auto source=side?doors[index]:id;
                 Vec3 offset=p-(side?doorCenter(index):Vec3{0,.65f,0});
                 if(side) offset.x+=index%2?.16f:-.16f;
-                auto h=w.fragment(source,offset,{.043f,.012f,.063f},.018f,2.1f);
-                w.configurePart(h,{materials::glass,.018f});
+                float width=.022f+.007f*((i*5)%7),length=.038f+.009f*(i%6);
+                float mass=width*length*6.6f;
+                auto h=w.fragment(source,offset,{width,.009f,length},mass,1.4f+.19f*(i%7));
+                w.configurePart(h,{materials::glass,mass});
                 debris.attachBox(h,{{.23f,.47f,.54f},.68f,.09f});
             }
         }
@@ -193,7 +195,7 @@ struct Coach {
             breakGlass(w,debris,side?door:(point.z<0?4:5));
         // Fittings now fail from solver reaction forces, independently of this glass event.
     }
-    void advance(PhysicsWorld& w) {
+    void advance(PhysicsWorld& w,PhysicsProps& debris) {
         if(drawn==frame->revision) return;
         drawn=frame->revision;
         for(size_t i=0;i<hull.size();i++)
@@ -212,6 +214,18 @@ struct Coach {
                 v[i].normal={};
             }
             auto& ix=panel.indices;
+            if(panel.glass>=0) {
+                bool split=false;
+                for(size_t k=0;k<ix.size() && !split;k+=3) for(int j=0;j<3;j++) {
+                    unsigned a=ix[k+j],b=ix[k+(j+1)%3];
+                    if(CrushFrame::paneFails(panel.rest[a].position-panel.rest[b].position,
+                                             v[a].position-v[b].position)) {split=true;break;}
+                }
+                if(split) {
+                    breakGlass(w,debris,panel.glass);
+                    continue;
+                }
+            }
             if(panel.surface==Paint && frame->fractures) {
                 // Split one edge of a stretched quad. Keep both triangles and curl
                 // the released lip instead of punching a rectangular hole.
@@ -283,9 +297,14 @@ struct Coach {
             s.objects.back().motionId=motion;
         }
         auto& mesh=city.fleet[style]->mesh;
+        auto wear=w.wear(id);
         for(int i=Wheels;i<Count;i++) if(mesh[i]) {
             int k=(i-Wheels)/4;
             auto t=tires[k].value?w.transform(tires[k])*Matrix4::rotationZ(90):w.wheel(id,k);
+            if((i-Wheels)%4==0) {
+                float flat=wear.deflation[k],radius=1-.088f/.327f*flat;
+                t=t*Matrix4::scale(1+.085f*flat,radius,radius);
+            }
             t=t*Matrix4::translation(k%2?-.858f:.858f,-.327f,k<2?1.41f:-1.41f);
             s.objects.push_back({*mesh[i],t,city.mat[i],true});
             s.objects.back().motionId=++motion;

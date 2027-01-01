@@ -19,6 +19,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Vehicle/VehicleConstraint.h>
 #include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Vehicle/VehicleCollisionTester.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -36,6 +37,65 @@ namespace atlas {
 namespace {
 struct WheelProbe final : JPH::VehicleCollisionTesterCastSphere {
     unsigned missing=0;
+    VehicleWear wear;
+    std::array<float,4> leaks{};
+    float throttle=0;
+    void advanceCooling(float dt) {
+        // Simplified pressure leak and heat soak. Full load heats a dry engine faster.
+        wear.coolant=std::max(0.f,wear.coolant-dt*wear.radiatorDamage*(.11f+.09f*throttle));
+        float dry=std::clamp(1-wear.coolant/.48f,0.f,1.f);
+        wear.overheat=std::min(1.f,wear.overheat+dt*dry*(.012f+.105f*throttle));
+        wear.engineLoss=std::max(wear.engineLoss,wear.overheat*wear.overheat);
+    }
+    void advanceTires(float dt) {
+        for(int i=0;i<4;i++) {
+            if(!leaks[i] || (missing&(1u<<i))) continue;
+            auto& flat=wear.deflation[i];
+            flat=std::min(1.f,flat+dt*leaks[i]);
+            mounts[i]->mRadius=.327f-.088f*flat;
+            mounts[i]->mAngularDamping=.2f+1.6f*flat;
+            if(flat>=1) leaks[i]=0;
+        }
+    }
+    std::array<JPH::Ref<JPH::WheelSettingsWV>,4> mounts;
+    void deform(const CrushFrame& frame) {
+        // Permanent set follows the largest local deflection, not elastic rebound.
+        float intrusion=0;
+        for(float x:{-.45f,0.f,.45f})
+            intrusion=std::max(intrusion,frame.displacement({x,-.12f,-2.05f}).z);
+        float core=frame.displacement({0,-.12f,-2.05f}).z;
+        wear.radiatorDamage=std::max(wear.radiatorDamage,std::clamp((core-.065f)/.14f,0.f,1.f));
+        wear.engineLoss=std::max(wear.engineLoss,std::clamp((intrusion-.055f)/.34f,0.f,1.f));
+        for(int i=0;i<4;i++) {
+            Vec3 anchor{i%2?.858f:-.858f,-.033f,i<2?-1.41f:1.41f};
+            Vec3 delta=frame.displacement(anchor);
+            float length=std::sqrt(delta.dot(delta));
+            if(length<.035f) continue;
+            float strain=frame.plasticStrain(anchor,.52f);
+            if(strain<.045f) continue;
+            // A buckled strut loses extension, damping and steering lock.
+            // Recompute from factory values so repeated refits never multiply wear.
+            auto& wheel=*mounts[i];
+            auto& loss=wear.suspensionLoss[i];
+            loss=std::max(loss,std::clamp((length-.035f)*4.5f+(strain-.045f)*.32f,0.f,1.f));
+            if(loss>.62f && wear.deflation[i]<1)
+                leaks[i]=std::max(leaks[i],.45f+2.8f*(loss-.62f));
+            wheel.mSuspensionMaxLength=.39f-.135f*loss;
+            wheel.mSuspensionSpring.mDamping=.68f-.52f*loss;
+            wheel.mSuspensionSpring.mFrequency=1.6f-.52f*loss;
+            if(i<2) wheel.mMaxSteerAngle=.55f-.34f*loss;
+            wheel.mMaxBrakeTorque=(i<2?1950.f:1240.f)*(1-.7f*loss*loss);
+            auto& shift=wear.mountOffset[i];
+            Vec3 plastic=delta*(std::min(.15f,.72f*(length-.035f))/length);
+            if(plastic.dot(plastic)<=shift.dot(shift)) continue;
+            shift=plastic;
+            shift.y=std::clamp(shift.y,-.06f,.06f);
+            wheel.mPosition={anchor.x+shift.x,anchor.y+shift.y,anchor.z+shift.z};
+            float toe=std::clamp((i%2?1.f:-1.f)*shift.z*1.35f+shift.x*.8f,-.23f,.23f);
+            wear.toeRadians[i]=toe;
+            wheel.mWheelForward={std::sin(toe),0,-std::cos(toe)};
+        }
+    }
     WheelProbe():VehicleCollisionTesterCastSphere(1,.12f) {}
     bool Collide(JPH::PhysicsSystem& sys,const JPH::VehicleConstraint& car,JPH::uint i,
                  JPH::RVec3Arg p,JPH::Vec3Arg dir,const JPH::BodyID& id,JPH::Body*& body,
@@ -414,6 +474,8 @@ BodyHandle PhysicsWorld::sedan(Vec3 road,float yaw,float speed) {
         {.mass=1460,.friction=.43f,.continuous=true,.velocity={-speed*sinf(a),0,-speed*cosf(a)},.rotationDegrees={0,yaw,0}});
     JPH::VehicleConstraintSettings settings;
     settings.mForward=-JPH::Vec3::sAxisZ();
+    auto& probe=data->probes[h.value];
+    probe=new WheelProbe;
     auto controller=new JPH::WheeledVehicleControllerSettings;
     settings.mController=controller;
     controller->mEngine.mMaxTorque=330;
@@ -422,6 +484,7 @@ BodyHandle PhysicsWorld::sedan(Vec3 road,float yaw,float speed) {
     controller->mDifferentials[0].mRightWheel=3;
     for(int i=0;i<4;i++) {
         auto w=new JPH::WheelSettingsWV;
+        probe->mounts[i]=w;
         settings.mWheels.push_back(w);
         w->mWheelForward=settings.mForward;
         w->mPosition={i%2?.858f:-.858f,-.033f,i<2?-1.41f:1.41f};
@@ -440,16 +503,28 @@ BodyHandle PhysicsWorld::sedan(Vec3 road,float yaw,float speed) {
     }
     auto& c=data->cars[h.value];
     c=new JPH::VehicleConstraint(*data->system.GetBodyLockInterfaceNoLock().TryGetBody(data->get(h).id),settings);
-    auto& probe=data->probes[h.value];
-    probe=new WheelProbe;
     c->SetVehicleCollisionTester(probe);
+    static_cast<JPH::WheeledVehicleController*>(c->GetController())->SetTireMaxImpulseCallback(
+        [probe](unsigned i,float& longitudinal,float& lateral,float suspension,float forward,float side,float,float,float) {
+            float flat=probe->wear.deflation[i];
+            longitudinal=forward*suspension*(1-.46f*flat);
+            lateral=side*suspension*(1-.71f*flat);
+        });
     for(auto w:c->GetWheels()) w->SetAngularVelocity(speed/.327f);
     data->system.AddConstraint(c);
     data->system.AddStepListener(c);
     return h;
 }
+void PhysicsWorld::puncture(BodyHandle car,unsigned wheel,float rate) {
+    auto& probe=*data->probes.at(car.value);
+    require(wheel<4 && !(probe.missing&(1u<<wheel)) && rate>0 && std::isfinite(rate));
+    probe.leaks[wheel]=std::max(probe.leaks[wheel],rate);
+    data->api.ActivateBody(data->get(car).id);
+}
+VehicleWear PhysicsWorld::wear(BodyHandle h) const {return data->probes.at(h.value)->wear;}
 void PhysicsWorld::drive(BodyHandle h,float gas,float steer,float brake,float hand) {
     require(std::abs(gas)<=1 && std::abs(steer)<=1 && brake>=0 && brake<=1 && hand>=0 && hand<=1);
+    data->probes.at(h.value)->throttle=std::abs(gas);
     auto& c=data->cars.at(h.value);
     static_cast<JPH::WheeledVehicleController*>(c->GetController())->SetDriverInput(gas,steer,brake,hand);
     if(gas || steer) data->api.ActivateBody(data->get(h).id);
@@ -491,6 +566,10 @@ void PhysicsWorld::fitCarNodes(BodyHandle h,std::shared_ptr<CrushFrame> frame,in
     data->api.SetUseManifoldReduction(id,false);
     auto motion=data->system.GetBodyLockInterfaceNoLock().TryGetBody(id)->GetMotionProperties();
     motion->SetMassProperties(motion->GetAllowedDOFs(),props);
+    auto& probe=*data->probes.at(h.value);
+    probe.deform(*frame);
+    auto controller=static_cast<JPH::WheeledVehicleController*>(data->cars.at(h.value)->GetController());
+    controller->GetEngine().mMaxTorque=330.f*(1-probe.wear.engineLoss);
     data->skins[h.value]={frame,style,mass};
 }
 void PhysicsWorld::reshapeCar(BodyHandle h,std::span<const Vec3> points,float mass) {
@@ -519,7 +598,7 @@ BodyHandle PhysicsWorld::detachWheel(BodyHandle h,unsigned i) {
     auto p=m.GetTranslation()+side*.19f;
     auto body=data->system.GetBodyLockInterfaceNoLock().TryGetBody(data->get(h).id);
     auto speed=body->GetPointVelocity(p)+side*2;
-    auto tire=data->add(vec(p),{1,1,1},JPH::CylinderShapeSettings(.104f,.327f,.018f),
+    auto tire=data->add(vec(p),{1,1,1},JPH::CylinderShapeSettings(.104f,probe.mounts[i]->mRadius,.018f),
         {.mass=21,.friction=.88f,.continuous=true,.velocity=vec(speed)});
     auto id=data->get(tire).id;
     data->api.SetRotation(id,m.GetQuaternion()*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),-.5f*JPH::JPH_PI),JPH::EActivation::Activate);
@@ -677,16 +756,29 @@ void PhysicsWorld::move(BodyHandle h,Vec3 target) {
     (void)j(target);
     data->targets[h.value]=target;
 }
-std::optional<PhysicsHit> PhysicsWorld::ray(Vec3 from,Vec3 to) const {
+BodyMotion PhysicsWorld::motion(BodyHandle h) const {return data->get(h).motion;}
+std::optional<PhysicsHit> PhysicsWorld::ray(Vec3 from,Vec3 to,BodyHandle ignore) const {
+    struct Filter final : JPH::BodyFilter {
+        const Impl& data;
+        BodyHandle ignore;
+        Filter(const Impl& d,BodyHandle id):data(d),ignore(id) {}
+        bool ShouldCollideLocked(const JPH::Body& other) const override {
+            if(!ignore.value) return true;
+            auto id=other.GetUserData();
+            if(id==ignore.value) return false;
+            auto a=data.parts.find(ignore.value),b=data.parts.find(id);
+            return a==data.parts.end() || b==data.parts.end() || a->second.rig!=b->second.rig;
+        }
+    } filter(*data,ignore);
     auto d=to-from;
     if(d.dot(d)<1e-12f) return {};
     JPH::RRayCast ray(j(from),j(d));
     JPH::RayCastResult hit;
-    if(!data->system.GetNarrowPhaseQuery().CastRay(ray,hit)) return {};
+    if(!data->system.GetNarrowPhaseQuery().CastRay(ray,hit,{},{},filter)) return {};
     return PhysicsHit{{data->api.GetUserData(hit.mBodyID)},from+d*hit.mFraction,
                       std::sqrt(d.dot(d))*hit.mFraction};
 }
-void PhysicsWorld::step(float seconds) {
+void PhysicsWorld::step(float seconds,const std::function<void(float)>& beforeTick) {
     require(seconds>=0 && std::isfinite(seconds));
     constexpr double tick=1.0/120;
     data->remainder+=std::min(seconds,.1f);
@@ -705,6 +797,15 @@ void PhysicsWorld::step(float seconds) {
         data->system.SetPhysicsSettings(settings);
     }
     for(int i=0;i<n;++i) {
+        if(beforeTick) beforeTick(float(tick));
+        for(auto& [key,probe]:data->probes) {
+            probe->advanceTires(float(tick));
+            if(probe->wear.radiatorDamage>0 && probe->wear.overheat<1) {
+                probe->advanceCooling(float(tick));
+                auto c=static_cast<JPH::WheeledVehicleController*>(data->cars.at(key)->GetController());
+                c->GetEngine().mMaxTorque=330.f*(1-probe->wear.engineLoss);
+            }
+        }
         int substeps=data->parts.empty()?1:2;
         for(auto& [key,part]:data->parts) {
             auto id=data->get({key}).id;

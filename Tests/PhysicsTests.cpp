@@ -1,3 +1,4 @@
+#include <atlas/physics/BodyTrauma.hpp>
 #include <atlas/physics/CrushFrame.hpp>
 #include <atlas/physics/PhysicsWorld.hpp>
 #include <iostream>
@@ -5,6 +6,67 @@ using namespace atlas;
 #define CHECK(x) do { if(!(x)) throw std::runtime_error(#x); } while(0)
 int main() {
     {
+        BodyTrauma body;
+        CHECK(bodyRegion("LeftForeArm")==Region::LeftArm && bodyRegion("RightFoot")==Region::RightLeg);
+        CHECK(!body.hit(Region::Head,5) && body.pain()==0);
+        CHECK(!body.hit(Region::LeftArm,145) && body.mobility()==1);
+        CHECK(!body.hit(Region::RightLeg,180) && body.mobility()<.65f);
+        CHECK(body.severity(Region::LeftLeg)==0);
+        CHECK(body.hit(Region::Chest,530) && !body.canStand());
+        body.advance(4);
+        CHECK(body.canStand() && body.mobility()<1);
+        body.advance(70);
+        CHECK(body.mobility()==1);
+        body.reset();
+        CHECK(body.pain()==0);
+    }
+    {
+        PhysicsWorld sim;
+        auto id=sim.sedan({},0);
+        auto frame=std::make_shared<CrushFrame>();
+        sim.fitCarNodes(id,frame,0,1460);
+        CHECK(sim.wear(id).engineLoss==0);
+        sim.puncture(id,2,2);
+        sim.step(.1f);
+        CHECK(std::abs(sim.wear(id).deflation[2]-.2f)<.001f && sim.wear(id).deflation[1]==0);
+        frame->strike({.89f,0,-1.45f},{-.6f,0,1},110000);
+        for(int i=0;i<70;i++) sim.step(1.f/120);
+        auto damage=sim.wear(id);
+        CHECK(damage.deflation[2]==1 && damage.deflation[3]==0);
+        CHECK(damage.deflation[1]>0);
+        std::cout<<"Strut "<<damage.suspensionLoss[1]<<" flat "<<damage.deflation[1]<<std::endl;
+        for(auto toe:damage.toeRadians) std::cout<<"toe "<<toe<<std::endl;
+        CHECK(damage.suspensionLoss[1]>0 && damage.suspensionLoss[1]<=1);
+        CHECK(damage.suspensionLoss[3]==0);
+        int ticks=0;
+        sim.step(1.f/30,[&](float h){CHECK(std::abs(h-1.f/120)<1e-6f);++ticks;});
+        CHECK(ticks==4 && sim.wear(id).suspensionLoss[1]>=damage.suspensionLoss[1]);
+        CHECK(std::abs(damage.toeRadians[1])>.001f);
+        CHECK(std::abs(damage.toeRadians[3])<.001f);
+        CHECK(damage.mountOffset[1].dot(damage.mountOffset[1])<=.02251f);
+    }
+    {
+        PhysicsWorld sim;
+        auto id=sim.sedan({},0);
+        auto frame=std::make_shared<CrushFrame>();
+        sim.fitCarNodes(id,frame,0,1460);
+        frame->strike({0,-.12f,2.05f},{0,0,-1},45000);
+        for(int i=0;i<40;i++) sim.step(1.f/120);
+        CHECK(sim.wear(id).coolant==1);
+        frame->strike({0,-.12f,-2.05f},{0,0,1},9000);
+        for(int i=0;i<60;i++) sim.step(1.f/120);
+        auto dent=sim.wear(id);
+        std::cout<<"Radiator "<<dent.radiatorDamage<<" power loss "<<dent.engineLoss<<std::endl;
+        CHECK(dent.engineLoss<1 && dent.radiatorDamage>0 && dent.coolant<1 && dent.overheat==0);
+        sim.drive(id,1,0,0,0);
+        for(int i=0;i<240;i++) sim.step(.1f);
+        auto hot=sim.wear(id);
+        CHECK(hot.coolant==0 && hot.overheat==1 && hot.engineLoss==1);
+    }
+    {
+        CHECK(!CrushFrame::paneFails({0,.3f,0},{.3f,0,0}));
+        CHECK(CrushFrame::paneFails({0,.3f,0},{0,.32f,0}));
+        CHECK(CrushFrame::paneFails({0,.3f,0},{0,.28f,0}));
         CrushFrame frame;
         Vec3 front{.88f,0,-2.19f};
         CHECK(!frame.advance(.016f));

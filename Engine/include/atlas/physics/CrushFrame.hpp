@@ -57,6 +57,13 @@ class CrushFrame {
         }
     }
 public:
+    // Compare glazing spans after deformation. Rigid motion leaves lengths unchanged.
+    static bool paneFails(Vec3 rest,Vec3 current,float strain=.055f) {
+        float length2=rest.dot(rest);
+        if(length2<.0004f) return false;
+        float actual=current.dot(current);
+        return actual>length2*(1+strain)*(1+strain) || actual<length2*(1-strain)*(1-strain);
+    }
     unsigned fractures=0,revision=0;
     Vec3 offset(unsigned i) const {return nodes.at(i).p-nodes.at(i).rest;}
     // Local sheet buckling around a failed link. The wavy flange opens
@@ -125,6 +132,16 @@ public:
         }
         if(changed) ++revision;
         return changed;
+    }
+    // A passing elastic wave must not permanently bend a suspension mount.
+    float plasticStrain(Vec3 anchor,float radius) const {
+        float maximum=0;
+        for(auto& beam:beams) {
+            Vec3 d=(nodes[beam.a].rest+nodes[beam.b].rest)*.5f-anchor;
+            if(d.dot(d)<radius*radius)
+                maximum=std::max(maximum,beam.broken?1.f:std::abs(beam.length/beam.initial-1.f));
+        }
+        return maximum;
     }
     // Trilinear binding shared by the collision hull and every body panel.
     Vec3 displacement(Vec3 p) const {

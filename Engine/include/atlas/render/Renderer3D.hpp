@@ -86,6 +86,8 @@ struct Material3D {
     float tileMetres=0; // positive for axis-aligned world projection, zero keeps mesh UVs
     Vec3 expression{}; // cheek raise, brow compression, lid closure
     float translucency=0; // 0..1, thin two-sided foliage
+    Vec3 bruiseCenter{}; // world-space mark anchored to a skinned part
+    float bruiseRadius=0;
     Vec3 hairDye{.115f,.047f,.023f}; // linear pigment for alpha-tested hair cards
 };
 struct Instance3D {

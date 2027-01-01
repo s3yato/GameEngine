@@ -84,7 +84,7 @@ class DxrCity {
     std::unordered_map<unsigned,Pose> lastPosition;
     struct Mat {unsigned mesh,indexOffset,map,width,height,finish,normal,flags; V base,glow,params;
         unsigned oldSlot,key,player,reproject;
-        float oldTransform[3][4],head[3][4];};
+        float oldTransform[3][4],head[3][4]; V bruise;};
     struct Params {
         V eye,right,up,forward,sun,power,sky,horizon,oldEye,oldRight,oldUp,oldForward;
         unsigned width,height,tick,reset;
@@ -298,7 +298,7 @@ public:
         temporary.swap(spareTemp);
         temporary.clear();
         cursor=0;
-        static_assert(sizeof(Mat)==192 && sizeof(Vertex3D)==32);
+        static_assert(sizeof(Mat)==208 && sizeof(Vertex3D)==32);
         DX(allocator->Reset());DX(cmd->Reset(allocator.Get(),trace.Get()));stamp(0);
         glActiveTexture(GL_TEXTURE0);
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
@@ -336,6 +336,7 @@ public:
                 UINT(a.puddles)+2u*UINT(a.hair>0)+4u*UINT(a.skin>0)+8u*UINT(a.cornea>0)+16u*UINT(a.cloth>0)+32u*UINT(a.faceDetail),
                 {a.color,a.metallic},{a.emission,a.roughness},{{a.tileMetres,a.alphaCutoff,a.normalScale},a.hair},
                 g.updated==frame?g.oldSlot:0,key,unsigned(obj.receiveFill),unsigned(obj.motionId!=0 || g.updated==frame),{}});
+            materials.back().bruise={a.bruiseCenter,a.bruiseRadius};
             for(int i=0;i<3;i++)for(int j=0;j<4;j++)materials.back().oldTransform[i][j]=prior.at(i,j);
             if(a.cornea>0)for(int i=0;i<3;i++){
                 for(int j=0;j<3;j++)materials.back().head[i][j]=a.headFrame.at(j,i);

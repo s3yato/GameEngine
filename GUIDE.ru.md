@@ -8,6 +8,33 @@
 
 ### Город
 
+На новом компьютере скачайте ветку `main`.
+
+```sh
+git clone --branch main https://github.com/s3yato/GameEngine.git
+cd GameEngine
+```
+
+Если проект уже есть, из его папки выполните `git switch main` и `git pull --ff-only origin main`. Для старой копии, клонированной только с веткой portfolio, сначала выполните `git remote set-branches --add origin main` и `git fetch origin`.
+
+**macOS** с инструментами разработчика Xcode и Homebrew
+
+```sh
+brew install cmake glfw assimp
+./RunCity.command
+```
+
+**Windows x64** с Visual Studio 2022 (разработка классических приложений на C++), CMake и vcpkg. В PowerShell укажите путь к установленному vcpkg в `$env:VCPKG_ROOT`.
+
+```powershell
+& "$env:VCPKG_ROOT/vcpkg.exe" install glfw3:x64-windows assimp:x64-windows
+cmake -S . -B build-city -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DATLAS_DXR=OFF
+cmake --build build-city --config Release --target Trail --parallel
+.\build-city\Sandbox\Release\Trail.exe --city
+```
+
+Оставьте исходники и ресурсы на месте. После обновления повторите сборку и запуск. На Mac скрипт делает оба шага. В городе нажмите **7** для перехода к лестнице, **Shift + W** для бега, **H** для падения или подъёма, **V** для посадки в машину.
+
 Откройте [RunCity.command](RunCity.command) для прогулки с персонажем. Для создания приложения от первого лица из корня репозитория выполните `cmake -DDEST=../MyCity -DTEMPLATE=city -P Engine/NewProject.cmake`. Генератор, физические препятствия и транспорт находятся в [Engine/src/scene/CityDistrict.cpp](Engine/src/scene/CityDistrict.cpp). [Текстуры и лицензии](Engine/assets/urban/README.md) входят в поставку.
 
 ## Подключение к проекту
